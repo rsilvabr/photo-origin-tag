@@ -171,7 +171,8 @@ The round after jxl-photo's I/O round of 14/11. Report
 - A write goes through `write_item`: exiftool `-o` temp copy in the same
   folder → image bytes + ICC + every other tag checked → unchanged-since check
   → `os.replace`. Anything that differs is an error; the original stays.
-- Never edit `G:` in tests. Test on copies (scratch folder or `E:\TESTE`).
+- Never edit the owner's library in tests: it is `D:` (it was `G:` until
+  December 2026; `G:` in the notes below means it). Test on copies (scratch folder or `E:\TESTE`).
 - Commits: the owner's authorship only, no Co-Authored-By / session trailers.
 - On the owner's machine `py` is 3.13; `python`/`py -3.12` has pytest.
 

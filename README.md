@@ -120,7 +120,7 @@ Where the table asks for a label, any other label (or none) sends the export to 
 
 ## Requirements & installation
 
-- **Python 3.12 or newer** (3.12 and 3.13 are the ones in use).
+- **Python 3.12 or 3.13.** On 3.14 and newer, a JPEG whose archive folder cannot be opened counts as not archived and is tagged.
 - **[ExifTool](https://exiftool.org/) 13.x** on the PATH (it reads and writes every tag).
 - **`tifffile`** for `--apply` (`python -m pip install tifffile`): it reads the image bytes for the before/after check. A simulation runs without it.
 - **Windows.** It is where the tool was built and run; paths over 260 characters, Japanese names, `[ ]` and `%` in folder names all work.
@@ -194,8 +194,8 @@ The summary now says `written` instead of `write`. Run it on as many roots as yo
 **What is refused, never overwritten:**
 
 - an export already tagged with another origin, by an earlier run or by hand: only an override replaces it;
-- a comment that is not exactly one of this tool's, even one that starts with `Source: `: never, override or not. Your own notes in "Comments" are safe;
-- a file that changed between the read and the write, or is locked by another program.
+- a comment that is not exactly one of this tool's, even one that starts with `Source: `: never, override or not. Your own notes in "Comments" are safe, unless you write one while the tool is running, or it is only `0` or `false`;
+- a file that changes while it is being written, or is locked by another program. A change earlier in the same run is not seen: **do not export or edit photos during a run**.
 
 The same source type with another profile (the profile was read from the original, it is a fact, not a rule) is rewritten without an override.
 
@@ -209,14 +209,14 @@ D:\Photos\2025\250412_Park\_EXPORT\TIFF16\Park_web_01.tif,jpeg,renamed export of
 D:\Photos\2019\190801_Trip,raw,everything here was shot RAW only
 ```
 
-`origin` is `raw`, `jpeg`, `tiff8` or `tiff16`. The same path on two lines is accepted only with the same origin; an invalid file stops the run before it starts (exit 2). A line that matched nothing is reported in the summary.
+`origin` is `raw`, `jpeg`, `tiff8` or `tiff16`. The same path on two lines is accepted only with the same origin; an invalid file stops the run before it starts (exit 2). A line that matched nothing is only a warning in the summary. The paths include the drive letter: if your photo disk gets another letter, change them here.
 
 ## Safety guarantees
 
 - **Simulation by default.** Nothing is written without `--apply`.
-- **Never guesses.** An export with no original, an unexpected mix of originals, a missing label where one is needed or a label that contradicts the files is left alone and listed.
-- **Every write is checked before it counts.** ExifTool writes a temporary copy next to the file (`<name>~origin-tag-tmp-<pid>.tif`). The copy is compared with the original: the image bytes (hashed without decompressing), the ICC profile byte for byte, and every other tag. Only the two tags written may differ, plus the bookkeeping ExifTool updates when it rewrites a file (data offsets, `XMPToolkit`). The tool then checks the original has not changed since it was read, and only then replaces it (`os.replace`, atomic). If anything differs, the copy is deleted, the original stays as it was, and the file is an `error`.
-- **A temporary copy left by a killed run is removed** on the next run, and only when its original still exists.
+- **Never guesses.** An export with no original, an unexpected mix of originals, a missing label where one is needed or a label that contradicts the files is left alone and listed. One exception: in a NEF+JPEG pair, a JPEG that cannot be read (locked, damaged) counts as not carrying the NEF's trace.
+- **Every write is checked before it counts.** ExifTool writes a temporary copy next to the file (`<name>~origin-tag-tmp-<pid>.tif`). The copy is compared with the original: the image bytes (hashed without decompressing), the ICC profile byte for byte, and every other tag. Only the two tags written may differ, plus the bookkeeping ExifTool updates when it rewrites a file (data offsets, `XMPToolkit`). The tool then checks the original has not changed since its write began, and only then replaces it (`os.replace`, atomic). If anything differs, the copy is deleted, the original stays as it was, and the file is an `error`.
+- **A temporary copy left by a killed run is removed** on the next `--apply` run over that folder, and only when its original still exists. Until then the unfinished copy looks like one more photo: run the tool again with `--apply` before any sync or backup.
 - **One `--apply` at a time.** A second one (a scheduled run starting while you run one by hand) stops before doing anything, exit 2: two runs would compete for the disk and remove each other's temporary copies. The lock is held by the running process, so a killed run leaves none behind.
 - **No mass rewrite without you.** With `--max-rewrites N` (meant for unattended runs), `--apply` writes nothing when more than N writes would change tags an earlier run wrote, exit 4. New exports never count. See [Settings](#settings) for what can cause one.
 - **Hostile paths.** Every file test of the suite runs in a folder with Japanese, `[ ]`, a space and `%` in its name; one test uses a path over 260 characters. (A path with `%` takes another route: Python makes the copy and ExifTool edits it in place, because ExifTool's `-o` reads `%d`, `%f`, `%e` in an output name as codes.)
@@ -225,7 +225,7 @@ D:\Photos\2019\190801_Trip,raw,everything here was shot RAW only
 
 Some photos can no longer be exported as a TIFF (the edit was lost; only the old JPEG export is left). If you keep those in `_EXPORT\JPG_only` (loose or in subfolders), the same run tags them, with the comment only: no XMP, no `jxlphoto-origin`.
 
-- Every byte outside the JPEG's Exif segment (the image, XMP, ICC, anything after the image) is checked unchanged before the copy replaces it. A JPEG with no Exif at all gets a new one, with the four tags the format requires (`XResolution`, `YResolution`, `ResolutionUnit`, `YCbCrPositioning`); in a JPEG that already has Exif, a change to any of them is an error.
+- Every byte outside the JPEG's Exif segment (the image, XMP, ICC, anything after the image) is checked unchanged before the copy replaces it. In a JPEG straight from a camera or phone the Exif segment can be laid out anew: every tag is compared, but empty space goes and the maker note's bytes can change. A JPEG with no Exif at all gets a new one, with the four tags the format requires (`XResolution`, `YResolution`, `ResolutionUnit`, `YCbCrPositioning`); in a JPEG that already has Exif, a change to any of them is an error.
 - **Tag them before you archive them.** A JPEG that already has a lossless JXL archive in `_EXPORT\JXL_jpeg` (jxl-photo's "JPG ONLY" archive) is refused: tagging it would make it differ from what that archive gives back. The summary says how many `JPG_only` JPEGs are still in review.
 - A NEF+JPEG pair follows the same rule as a TIFF export: without the NEF's trace, a Green label is needed (web recipes often strip the trace, and sometimes all the EXIF).
 
@@ -272,7 +272,7 @@ Changing a profile's wording (`PROFILE_EXIF_SRGB`, `PROFILE_EXIF_ADOBE`, `PROFIL
 
 | Code | Meaning |
 |---|---|
-| 0 | everything fine (also a simulation, even with files in review) |
+| 0 | no file errored (also a simulation, even with files in review). Read the output too: an override line that matched nothing is only a warning, and a folder Windows refuses to list is skipped without a message |
 | 1 | some file errored and stayed as it was (the report says which) |
 | 2 | nothing ran: a root that does not exist, an invalid or missing `--overrides` file, a bad `--workers` or `--max-rewrites`, `tifffile` missing for `--apply`, ExifTool missing or not answering, another `--apply` running |
 | 3 | the run was aborted (Ctrl+C or an unexpected error); the report is still written, and the files not reached stay `write`, reason `not attempted` |
@@ -303,7 +303,7 @@ A run with `--apply` before the step that builds your masters keeps new exports 
 
 The step before the tags, written for the same archive: which camera folders still have JPEG exports without the TIFF export a master needs. It scans the year folders, matches exported JPEGs to TIFFs by photo (the name without profile, version or camera), and opens a checklist in the browser (`127.0.0.1` only), where a click opens the folder in Explorer and the ticks persist between scans. Read-only on the disk; standard library only.
 
-Its messages and categories are in Portuguese, and its root and first year (`ROOT`, `YEARS_FROM`) are settings at its top, set to that archive: it scans every year folder (`ROOT\<four digits>`) from `YEARS_FROM` on, so a new year is in as soon as its folder exists. Adapt them before use.
+Its messages and categories are in Portuguese, and its root and first year (`ROOT`, `YEARS_FROM`) are settings at its top. Set `ROOT` to your photo disk before the first run: it scans every year folder (`ROOT\<four digits>`) from `YEARS_FROM` on, so a new year is in as soon as its folder exists.
 
 ```console
 python pastas_exportar_tiff.py            # scan + checklist page (Ctrl+C ends it)

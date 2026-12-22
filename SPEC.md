@@ -5,7 +5,8 @@ Carimba nos TIFFs exportados pelo Capture One **de onde a foto veio**
 master. A regra nasceu do fluxo do dono (C1, NX Studio, OM Workspace, layout
 `<câmera>\_EXPORT\TIFF16`). Repo público desde 12/11/2026: nada pessoal nos
 arquivos versionados (nomes reais de pastas, pessoas, lugares). O dono roda a
-cópia em `..\photo-origin-tag_LOCAL` (§5).
+cópia em `..\photo-origin-tag_LOCAL` (§5). `G:` neste texto é o disco das
+fotos até dezembro de 2026; hoje é o `D:`.
 
 ## 1. O que é gravado no TIFF
 
@@ -104,7 +105,9 @@ cópia em `..\photo-origin-tag_LOCAL` (§5).
   N escritas que mudam tags de uma execução anterior (comentário deste script
   trocado, token removido) → nada é gravado, código 4, e o relatório diz o que
   cada uma troca (`replaces ...`, `removes ...`). Export novo nunca conta.
-- Arquivo modificado entre a leitura e a escrita, travado ou em uso → recusa.
+- Arquivo modificado durante a própria escrita, travado ou em uso → recusa.
+  Uma mudança anterior na mesma execução não é vista: não exportar nem editar
+  fotos enquanto o script roda.
 
 ## 4. Segurança da escrita
 
@@ -119,7 +122,8 @@ cópia em `..\photo-origin-tag_LOCAL` (§5).
 - Não há backup nem restauração: o exiftool escreve uma **cópia temporária**
   na mesma pasta (`<nome>~origin-tag-tmp-<pid><ext>`), a cópia é conferida
   (bytes da imagem, ICC e todas as outras tags), confere-se que o original não
-  mudou desde a leitura, e só então `os.replace` troca o original pela cópia.
+  mudou desde o início da escrita dele, e só então `os.replace` troca o
+  original pela cópia.
 - Caminho com `%`: o `-o` do exiftool lê `%d %f %e %c` (com modificadores) no
   nome de saída como códigos de formato, e `%%` não é escape (exiftool 13.59):
   o arquivo dá erro e sobra uma cópia numa árvore de pastas nova. Para esses

@@ -68,7 +68,8 @@ README.md (use).
   label, in TIFF exports too (the 752 real cases all have it). No new colour.
 - `XMP-crd` does not come only from the NEF: NX Studio's JPEG has it (14 real
   cases). If the JPEG beside carries the signal, the export's signal proves
-  nothing and the label decides (`jpeg_has_signal`, `_jpegs_with_signal`).
+  nothing and the label decides (`jpeg_has_signal`, `_jpegs_with_signal`). A
+  JPEG that cannot be read counts as not carrying it.
 - Exit codes: 0 ok, 1 a file errored, 2 usage/config, 3 aborted (the report is
   written anyway). `UsageError` is the way to exit 2.
 - Roots become absolute with `os.path.abspath`, NOT `Path.resolve()` (it
@@ -172,9 +173,10 @@ The round after jxl-photo's I/O round of 14/11. Report
   folder → image bytes + ICC + every other tag checked → unchanged-since check
   → `os.replace`. Anything that differs is an error; the original stays.
 - Never edit the owner's library in tests: it is `D:` (it was `G:` until
-  December 2026; `G:` in the notes below means it). Test on copies (scratch folder or `E:\TESTE`).
+  December 2026; `G:` in these notes means it). Test on copies (scratch folder or `E:\TESTE`).
 - Commits: the owner's authorship only, no Co-Authored-By / session trailers.
-- On the owner's machine `py` is 3.13; `python`/`py -3.12` has pytest.
+- On the owner's machine `py` alone starts 3.15: always give the version.
+  `py -3.12` has pytest.
 
 ## Speed (v0.2.0, measured 07/11/2026)
 - One persistent exiftool per worker (`ExifToolProcess`, `-stay_open`, UTF-8

@@ -114,7 +114,7 @@ ORIGIN_PREFIX = "jxlphoto-origin:"
 TOOLKIT_NAMESPACE = "jxlphoto-"
 OVERRIDES_FILE = "overrides.csv"     # next to this script unless --overrides
 LOG_DIR = "Logs"                     # next to this script; env PHOTO_ORIGIN_TAG_LOG_DIR
-EXIFTOOL = "exiftool"
+EXIFTOOL = "exiftool"                # env PHOTO_ORIGIN_TAG_EXIFTOOL wins over it
 EXIFTOOL_TIMEOUT = 600               # seconds, per call
 EXIFTOOL_START_TIMEOUT = 120         # seconds for the `exiftool -ver` check every run starts with
 EXIFTOOL_STAY_OPEN = True            # one exiftool per worker for the whole run
@@ -135,7 +135,8 @@ WRITE_WORKERS = 1                    # files written at once (--workers). Measur
                                      # difference -- the run already moves ~205 MB/s,
                                      # the disk's limit (2026-11-07)
 PROGRESS_EVERY = 2                   # seconds between progress updates on a console
-PROGRESS_EVERY_LOG = 60              # ... and when the output goes to a file (one line each)
+PROGRESS_EVERY_LOG = 60              # ... and when the output goes to a file (one line
+                                     # each); with --json a program is reading: PROGRESS_EVERY
 # --max-rewrites: the most writes that change tags an earlier run wrote (a
 # comment whose profile changed, a token an override replaces) before --apply
 # refuses to write anything (EXIT_TOO_MANY_REWRITES). None = no limit. New
@@ -187,11 +188,32 @@ VERSION = "0.8.0"
 # ============================================================================
 
 _KINDS = tuple(COMMENTS)
+PROGRAM = "photo-origin-tag"
+JSON_FORMAT = 1
+# Item.code, the reason of a row in one word that never changes (the sentences
+# may): what a program that shows the rows in another language goes by.
+CODES = {
+    # review
+    "no_original", "needs_label", "label_contradicts", "trace_unclear",
+    "jpeg_unreadable", "depth", "mix",
+    # refuse, skip
+    "other_origin", "comment", "archived", "archive_unclear", "xmp", "read_only",
+    "bigtiff", "link", "mark",
+    # error
+    "unreadable", "changed", "originals_changed", "original_open", "open_elsewhere",
+    "gone", "check", "folder",
+    # planned, and not written by this run
+    "not_attempted", "held",
+}
 
 
 def log_dir() -> Path:
     env = os.environ.get("PHOTO_ORIGIN_TAG_LOG_DIR")
     return Path(env) if env else Path(__file__).resolve().parent / LOG_DIR
+
+
+def exiftool_command() -> str:
+    return os.environ.get("PHOTO_ORIGIN_TAG_EXIFTOOL") or EXIFTOOL
 
 
 def _key(p) -> str:
@@ -309,7 +331,7 @@ class ExifToolProcess:
         import queue
         import threading
         self._q = queue
-        self.p = subprocess.Popen([EXIFTOOL, "-stay_open", "True", "-@", "-"],
+        self.p = subprocess.Popen([exiftool_command(), "-stay_open", "True", "-@", "-"],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE)
         self.n = 0
@@ -416,7 +438,7 @@ def _run_exiftool_spawn(args, timeout=EXIFTOOL_TIMEOUT):
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             for a in (*_ARG_PREFIX, *args):
                 f.write(f"{a}\n")
-        r = subprocess.run([EXIFTOOL, "-@", argfile], capture_output=True,
+        r = subprocess.run([exiftool_command(), "-@", argfile], capture_output=True,
                            timeout=timeout)
         return (r.returncode, r.stdout.decode("utf-8", "replace"),
                 r.stderr.decode("utf-8", "replace"))
@@ -434,11 +456,11 @@ def exiftool_version() -> str:
     try:
         rc, so, se = run_exiftool(["-ver"], timeout=EXIFTOOL_START_TIMEOUT)
     except Exception as e:  # noqa: BLE001 - not found, died, timed out: all the same here
-        raise UsageError(f"exiftool cannot be run ({EXIFTOOL}): "
+        raise UsageError(f"exiftool cannot be run ({exiftool_command()}): "
                          f"{type(e).__name__}: {e}") from None
     ver = so.strip()
     if rc != 0 or not re.fullmatch(r"\d+(?:\.\d+)+", ver):
-        raise UsageError(f"exiftool did not answer with its version ({EXIFTOOL}): "
+        raise UsageError(f"exiftool did not answer with its version ({exiftool_command()}): "
                          f"{(se or so).strip()[:200] or 'no output'}")
     return ver
 
@@ -1590,6 +1612,8 @@ class Progress:
     """N/total and the time left. On a console one line rewritten in place;
     into a file (a scheduled task's log) a plain line now and then."""
 
+    log_every = PROGRESS_EVERY_LOG
+
     def __init__(self, label):
         self.label, self.t0, self.last = label, time.time(), 0.0
         try:
@@ -1599,7 +1623,7 @@ class Progress:
 
     def __call__(self, n, total, force=False):
         now = time.time()
-        every = PROGRESS_EVERY if self.tty else PROGRESS_EVERY_LOG
+        every = PROGRESS_EVERY if self.tty else self.log_every
         if not force and n < total and now - self.last < every:
             return
         self.last = now
@@ -1804,11 +1828,132 @@ def write_report(items, path: Path):
                         it.profile or "", str(it.path)])
 
 
+# ---------------------------------------------------------------------------
+# For another program: --json and --plan
+# ---------------------------------------------------------------------------
+@dataclass
+class Outcome:
+    """What a run found and did, however it ended (--json)."""
+    items: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    leftovers: list = field(default_factory=list)     # temporary copies still there
+    error: str = ""                                   # why it did not run, or stopped
+    cannot_write: str = ""                            # why --apply would not start
+
+
+def _json_row(it: Item) -> dict:
+    writes = it.action in ("write", "written")
+    return {"path": str(it.path), "action": it.action, "code": it.code,
+            "origin": it.decision.kind or "", "decided_by": it.decision.by,
+            "reason": it.reason, "label": it.label, "original": it.decision.original,
+            "profile": it.profile or "", "rewrite": it.rewrite,
+            "comment": it.comment if writes else None,
+            "relation_add": it.relation_add if writes else None,
+            "relation_remove": it.relation_remove if writes else [],
+            "seen": it.seen.text() if it.seen else "", "beside": beside_text(it.beside or ())}
+
+
+def write_json(path: Path, a, out: Outcome, code: int):
+    """The run as JSON, whole or not at all: another program may read `path`
+    while this one writes it, or after it was killed."""
+    doc = {"program": PROGRAM, "version": VERSION, "format": JSON_FORMAT,
+           "apply": a.apply, "exit": code, "error": out.error,
+           "can_write": not out.cannot_write, "cannot_write_why": out.cannot_write,
+           "options": {"trio_blue_raw": a.trio_blue_raw},
+           "warnings": out.warnings, "leftovers": out.leftovers,
+           "items": [_json_row(it) for it in out.items]}
+    path = Path(os.path.abspath(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}-{secrets.token_hex(3)}x{os.getpid()}.tmp")
+    try:
+        with open(tmp, "xb") as f:
+            f.write(json.dumps(doc, indent=1).encode("ascii"))
+            f.flush()
+            os.fsync(f.fileno())
+        replace_patiently(tmp, path)
+    finally:
+        _drop(tmp)
+
+
+def load_plan(path) -> dict:
+    """{key(path): row} of a simulation's --json file. UsageError for anything
+    else: nothing is written by a list this program did not make."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            doc = json.load(f)
+    except (OSError, ValueError) as e:
+        raise UsageError(f"--plan: {path} cannot be read ({e})") from None
+    if not isinstance(doc, dict) or doc.get("program") != PROGRAM:
+        raise UsageError(f"--plan: {path} was not written by {PROGRAM}")
+    if doc.get("format") != JSON_FORMAT:
+        raise UsageError(f"--plan: {path} has the format {doc.get('format')!r}, this "
+                         f"version reads {JSON_FORMAT}: simulate again")
+    if doc.get("apply") is not False:
+        raise UsageError(f"--plan: {path} is the result of an --apply, not a simulation")
+    if doc.get("exit") not in (EXIT_OK, EXIT_FILE_ERRORS):
+        raise UsageError(f"--plan: {path} is of a simulation that did not end")
+    items, rows = doc.get("items"), {}
+    for row in items if isinstance(items, list) else [None]:
+        p = row.get("path") if isinstance(row, dict) else None
+        if not isinstance(p, str) or os.path.abspath(p) != p:
+            raise UsageError(f"--plan: {path} has a row without a full path: {p!r}")
+        rows.setdefault(_key(p), row)
+    return rows
+
+
+def _planned_exports(rows, temps):
+    """(exports, items) of a plan file: the exports to plan anew, and an error
+    for each row to write that is no export. The temporary copies a killed run
+    left beside them are added to `temps`."""
+    exports, items = [], []
+    skip = {s.casefold() for s in SKIP_DIRS}
+    for row in rows.values():
+        p = Path(row["path"])
+        if (_is_export_name(p.name, _below_export(p))
+                and not any(s.casefold() in skip or s[-1] in ". " for s in p.parts[1:])):
+            exports.append(p)
+        elif row.get("action") == "write":
+            items.append(Item(p, action="error", code="changed",
+                              reason=f"it is not an export below {EXPORT_FOLDER}"))
+    for folder in dict.fromkeys(p.parent for p in exports):
+        try:
+            temps.extend(_find_temps(folder, os.listdir(folder), _below_export(folder / "_")))
+        except OSError:
+            pass                                      # its exports say so themselves
+    return exports, items
+
+
+def narrow_to_plan(items, rows):
+    """Only what was shown is written: a write that this run plans has to be the
+    row's own, for the same export beside the same originals. The row never
+    says what is written: it can only take a write away."""
+    def same(it, row):
+        return (row.get("action"), row.get("comment"), row.get("relation_add"),
+                row.get("relation_remove")) == \
+            ("write", it.comment, it.relation_add, it.relation_remove)
+    for it in items:
+        row = rows.get(_key(it.path), {})
+        if it.action in ("ok", "error") or "write" not in (it.action, row.get("action")):
+            continue                                  # tagged meanwhile; or never to be written
+        if row.get("seen") != it.seen.text():
+            code, why = "changed", "the export changed since the plan was made"
+        elif row.get("beside") != beside_text(it.beside):
+            code, why = "originals_changed", "the originals changed since the plan was made"
+        elif it.action != "write" or not same(it, row):
+            now = it.comment if it.action == "write" else it.reason
+            code, why = "changed", f"it would not be written as the plan says any more ({now})"
+        else:
+            continue
+        it.action, it.code = "error", code
+        it.reason = f"{why}: nothing was written, simulate again"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Tag Capture One TIFF exports with what they came from "
                     "(simulation unless --apply).")
-    ap.add_argument("roots", nargs="+", help="folders (or files) to scan")
+    ap.add_argument("roots", nargs="*", metavar="ROOT", help="folders (or files) to scan")
+    ap.add_argument("--version", action="version", version=f"{PROGRAM} {VERSION}")
     ap.add_argument("--apply", action="store_true",
                     help="write the tags (default: simulation only)")
     ap.add_argument("--overrides", default=None,
@@ -1825,22 +1970,49 @@ def main(argv=None):
                     help="with --apply, write nothing (exit 4) when more than N "
                          "writes would change tags an earlier run wrote; new "
                          "exports never count (default: no limit)")
+    ap.add_argument("--json", default=None, metavar="FILE",
+                    help="write the plan, or the result, there as well (.json): the rows "
+                         "of the report, for another program")
+    ap.add_argument("--plan", default=None, metavar="FILE",
+                    help="with --apply and instead of folders: write only what this "
+                         "simulation's --json file shows, and only where nothing changed "
+                         "since")
     a = ap.parse_args(argv)
-    if a.workers < 1:
-        print("ERROR: --workers must be at least 1", file=sys.stderr)
+    if not a.roots and not a.plan:
+        ap.error("the following arguments are required: ROOT (or --apply --plan FILE)")
+    bad = ""
+    if a.json and not a.json.lower().endswith(".json"):
+        bad = f"--json: the name has to end in .json: {a.json}"
+    elif a.json and a.plan and _key(os.path.abspath(a.json)) == _key(os.path.abspath(a.plan)):
+        bad = "--json and --plan name the same file: the result would replace the plan"
+    if bad:                               # and no JSON: it would replace that file
+        print(f"ERROR: {bad}", file=sys.stderr)
         return EXIT_USAGE
-    if a.max_rewrites is not None and a.max_rewrites < 0:
-        print("ERROR: --max-rewrites must be 0 or more", file=sys.stderr)
-        return EXIT_USAGE
+    out = Outcome()
+    code = _run_and_catch(a, out)
+    if a.json:
+        try:
+            write_json(a.json, a, out, code)
+        except OSError as e:
+            # whoever reads it would take an older one for this run's
+            print(f"ERROR: --json could not be written to {a.json} ({e})", file=sys.stderr)
+            code = code or EXIT_FILE_ERRORS
+    return code
+
+
+def _run_and_catch(a, out: Outcome) -> int:
     try:
-        return _main(a)
+        return _main(a, out)
     except UsageError as e:
+        out.error = str(e)
         print(f"ERROR: {e}", file=sys.stderr)
         return EXIT_USAGE
     except KeyboardInterrupt:
+        out.error = "interrupted (Ctrl+C)"
         print("\nERROR: interrupted (Ctrl+C): the run was aborted", file=sys.stderr)
         return EXIT_ABORTED
-    except Exception:  # noqa: BLE001 - the run is over either way: say so, exit 3
+    except Exception as e:  # noqa: BLE001 - the run is over either way: say so, exit 3
+        out.error = f"{type(e).__name__}: {e}"
         traceback.print_exc()
         print("ERROR: the run was aborted by an unexpected error", file=sys.stderr)
         return EXIT_ABORTED
@@ -1888,7 +2060,7 @@ def _write_all(items, workers, stamp):
     except BaseException:
         for it in todo:
             if it.action == "write":
-                it.reason = "not attempted: the run was interrupted"
+                it.code, it.reason = "not_attempted", "not attempted: the run was interrupted"
         raise
 
 
@@ -1954,13 +2126,30 @@ def _finish(items, report, apply, stamp):
         print("Simulation: nothing was written. Run again with --apply.")
 
 
-def _main(a):
-    if a.apply:
+def _main(a, out: Outcome) -> int:
+    Progress.log_every = PROGRESS_EVERY if a.json else PROGRESS_EVERY_LOG
+    if a.workers < 1:
+        raise UsageError("--workers must be at least 1")
+    if a.max_rewrites is not None and a.max_rewrites < 0:
+        raise UsageError("--max-rewrites must be 0 or more")
+    if a.plan and not a.apply:
+        raise UsageError("--plan goes with --apply: it writes what a simulation showed")
+    if a.plan and a.roots:
+        raise UsageError("--plan already says which exports: give no folders with it")
+    if a.json:
+        try:
+            Path(os.path.abspath(a.json)).parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise UsageError(f"--json: its folder cannot be made ({e})") from None
+    if a.apply or a.json:
         try:
             import tifffile  # noqa: F401 - the write check needs it
         except ImportError:
-            raise UsageError("--apply needs the Python package tifffile "
-                             "(pip install tifffile)") from None
+            out.cannot_write = ("--apply needs the Python package tifffile "
+                                "(pip install tifffile)")
+            if a.apply:
+                raise UsageError(out.cannot_write) from None
+    rows = load_plan(a.plan) if a.plan else None
     for r in a.roots:
         if not os.path.exists(r):
             raise UsageError(f"not found: {r}")
@@ -1979,43 +2168,55 @@ def _main(a):
     ver = exiftool_version()
     lock = acquire_run_lock() if a.apply else None
     try:
-        return _run(a, roots, ov_path, overrides, ver)
+        return _run(a, out, roots, rows, ov_path, overrides, ver)
     finally:
         if lock is not None:
             release_run_lock(lock)
 
 
-def _tell_temps(temps, apply):
+def _tell_temps(temps, apply, out: Outcome):
     """Name the temporary copies that are still there."""
+    out.leftovers = [str(t) for t in temps]
     for t in temps:
         why = "could not be removed" if apply else "the next --apply removes it"
         print(f"  a temporary file of an interrupted run ({why}): {t}")
         if not str(t).endswith(".tmp"):
+            out.warnings.append({"code": "old_leftover", "path": str(t)})
             print("    WARNING: to other programs it looks like one more photo: "
                   "remove it before any sync or backup")
 
 
-def _run(a, roots, ov_path, overrides, ver):
+def _run(a, out: Outcome, roots, rows, ov_path, overrides, ver) -> int:
     stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     report = Path(a.report) if a.report else log_dir() / f"{stamp}_report.csv"
     limit = a.max_rewrites
-    print(f"photo-origin-tag {VERSION} | exiftool {ver}"
+    print(f"{PROGRAM} {VERSION} | exiftool {ver}"
           f" | {'APPLY' if a.apply else 'SIMULATION'}"
           f" | overrides: {len(overrides)} ({ov_path})"
           f"{' | trio Blue = RAW' if a.trio_blue_raw else ''}"
-          f"{f' | max rewrites {limit}' if limit is not None else ''}")
+          f"{f' | max rewrites {limit}' if limit is not None else ''}"
+          f"{f' | only what {a.plan} shows' if a.plan else ''}")
     print("  finding exports ...", flush=True)
-    temps, problems = [], []
-    exports = find_exports(roots, temps, problems)
-    _tell_temps(remove_temps(temps) if a.apply else temps, a.apply)
+    temps, problems, strangers = [], [], []
+    if rows is None:
+        exports = find_exports(roots, temps, problems)
+    else:
+        exports, strangers = _planned_exports(rows, temps)
+    _tell_temps(remove_temps(temps) if a.apply else temps, a.apply, out)
     print(f"  {len(exports)} export(s) below {EXPORT_FOLDER}")
     items = build_items(exports, overrides, trio_blue_raw=a.trio_blue_raw)
+    if rows is not None:
+        narrow_to_plan(items, rows)
+    items += strangers
     for folder, why in dict(problems).items():
         items.append(Item(Path(folder), action="error", code="folder",
                           reason=f"this folder could not be looked into: {why}"))
+    out.items = items
     # before anything is written: such a line may be meant for one of the writes
-    for ov in overrides:
+    # (the exports of a plan are a part of what the lines are for)
+    for ov in overrides if rows is None else ():
         if not ov.used:
+            out.warnings.append({"code": "override_unused", "line": ov.line, "path": ov.path})
             print(f"  WARNING: override line {ov.line} matched nothing: {ov.path}")
 
     rewrites = sum(1 for it in items if it.action == "write" and it.rewrite)
@@ -2024,6 +2225,7 @@ def _run(a, roots, ov_path, overrides, ver):
         if a.apply and held:
             for it in items:
                 if it.action == "write":
+                    it.code = "held"
                     note = f"not written: {rewrites} rewrites, more than --max-rewrites {limit}"
                     it.reason = f"{it.reason}; {note}" if it.reason else note
         elif a.apply:
@@ -2034,11 +2236,13 @@ def _run(a, roots, ov_path, overrides, ver):
         msg = (f"{rewrites} planned write(s) change tags an earlier run wrote, "
                f"more than --max-rewrites {limit}")
         if a.apply:
+            out.error = f"{msg}: nothing was written"
             print(f"ERROR: {msg}: nothing was written. Check what each one "
                   f"replaces (the report's reason), then run without "
                   f"--max-rewrites, after a backup: the masters made from those "
                   f"exports will be rebuilt.", file=sys.stderr)
             return EXIT_TOO_MANY_REWRITES
+        out.warnings.append({"code": "too_many_rewrites", "count": rewrites, "limit": limit})
         print(f"WARNING: {msg}: with --apply and that limit nothing would be written.")
     return EXIT_FILE_ERRORS if any(it.action == "error" for it in items) else EXIT_OK
 

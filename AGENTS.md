@@ -7,8 +7,9 @@ README.md (use).
 ## Public repo, local run folder (12/11/2026)
 - Nothing personal in tracked files, commits or release notes: no real folder
   names, people or places (test folders are made up, still hostile).
-- The owner runs the copy in `GitHub\photo-origin-tag_LOCAL` (no git there),
-  like `jxl-photo_LOCAL`: the two `.py` identical to the repo, the owner's
+- The owner runs the copy in `GitHub\jxl-photo_LOCAL\origin_tag` (no git there;
+  until December 2026 it was `GitHub\photo-origin-tag_LOCAL`, called `_LOCAL`
+  in these notes): the two `.py` identical to the repo, the owner's
   real `overrides.csv`, `Logs\` and the checklist's
   `Logs\pastas_exportar_tiff.state.json`. The scheduled task,
   `presets_LOCAL\JXL 9 - ORIGEM + MASTERS + COPIAS.bat` and
@@ -18,6 +19,47 @@ README.md (use).
   nothing; a difference is a setting typed into a copy), then copy the two
   `.py` there. Never overwrite or delete `_LOCAL`'s `overrides.csv` or
   `Logs\`. Only when no tagger is running.
+
+## Decisions taken (23/12/2026, v0.9.0, the R1 round)
+Plan, state table and trials: `AI_tools/261223_R1_plan.md`; what differs from it:
+`AI_tools/261223_R1_coder_report.md`. The state table is `tests/test_r1_states.py`:
+change it first, then the code. Where an older decision below says otherwise,
+this one holds.
+- One rule: a write rests on what the export and its originals were BEFORE the
+  first read. `Item.seen` (`look`: size, date in ns, volume + file id, NTFS's
+  change time) and `Item.beside` (`originals_of`: name, size, date of each
+  original, from the folder listing the plan used) are compared at the start of
+  `write_item`, and `seen` before EVERY try of the rename. A number the first
+  look did not get is not compared; one that is missing now is a difference.
+- The change time moves with one's own steps (attribute, hard link, date): the
+  tagger does none of these to an export. The one exception is the rename onto
+  a hard-linked name, which moves it for the file's other names: `_take_place`
+  looks at those again (`Item.twins`), and they are written one by one.
+- `beside` is listed BEFORE the originals are read.
+- "Cannot look" and "cannot read" are answers of their own: `is_there` (True /
+  False / None), `archive_state`, `jpeg_has_signal=None`, `siblings()` None.
+  Never `os.path.exists` or `Path.exists` where the answer decides something.
+- An unreadable JPEG no longer counts as "without the trace". A trace with only
+  a JPEG beside it goes to review, and RAW + HEIF needs a Blue label (the two
+  stricter rules, taken as the plan recommends).
+- A warning about the XMP, or one not marked `[minor]` in small letters, refuses
+  the write (`metadata_problem`). Tag 700 is compared as stored bytes when the
+  run writes no XMP: exiftool replaces a packet it cannot parse, and no tag shows it.
+- Temporary name: `<whole name>~origin-tag-tmp-<6 hex>x<pid>.tmp`. The clean-up
+  takes only a whole name of that form or the two old ones, only a regular file,
+  only beside its export. An id that is digits only is never one of ours. The
+  walk that finds the exports finds them too: there is one walk now.
+- One way to write: `-o` with every `%` as `%%c`. The copy edited in place is gone.
+- A line of `overrides.csv` with neither its path nor its folder there stops the
+  run (exit 2), in the simulation too.
+- `--plan` only takes away: what is written comes from the fresh plan, never from
+  the file. `seen` is compared there as text, so a missing number is a difference.
+- For the window (jxl-photo-gui): `VERSION = "..."` as text in the file, the
+  JSON's `format`, the words in `CODES`, the exit codes, the lock file and its
+  byte do not change without it.
+- Not done on purpose: holding the file (Capture One's export would fail), a
+  second pass for changed files, dates put back, tags written into masters, a
+  memory between runs.
 
 ## Decisions taken (07/11/2026, by the owner)
 - External tool, NOT inside jxl-photo: the rules are a heuristic tied to the
@@ -60,7 +102,7 @@ README.md (use).
   it needs a Green label, else review.
 
 ## Decisions taken (11/11/2026, v0.5.0, after the Fable audit)
-- A path with `%`: Python copies the file and exiftool edits the copy in place
+- (Until v0.8.0) A path with `%`: Python copies the file and exiftool edits the copy in place
   (`-overwrite_original`); without `%` it stays `-o`, the measured route of
   every real file. `%%` is no escape in exiftool 13.59, and `-o %d%f...%e`
   breaks on a folder like `a%c`. See `write_item`.
@@ -69,7 +111,7 @@ README.md (use).
 - `XMP-crd` does not come only from the NEF: NX Studio's JPEG has it (14 real
   cases). If the JPEG beside carries the signal, the export's signal proves
   nothing and the label decides (`jpeg_has_signal`, `_jpegs_with_signal`). A
-  JPEG that cannot be read counts as not carrying it.
+  JPEG that cannot be read counted as not carrying it until v0.8.0.
 - Exit codes: 0 ok, 1 a file errored, 2 usage/config, 3 aborted (the report is
   written anyway). `UsageError` is the way to exit 2.
 - Roots become absolute with `os.path.abspath`, NOT `Path.resolve()` (it
@@ -166,12 +208,11 @@ The round after jxl-photo's I/O round of 14/11. Report
 - exiftool only through `run_exiftool` (UTF-8 argfile, WindowsLongPath).
 - Every file test uses a hostile path (Japanese + `[ ]` + space + `%`). The
   `library` and `base` fixtures run twice, on `HOSTILE` and on
-  `HOSTILE_NO_PERCENT` (the same without the `%`): a path with `%` takes the
-  copy route of `write_item`, one without it takes `-o`, and the second is
-  the route of every real file.
-- A write goes through `write_item`: exiftool `-o` temp copy in the same
-  folder → image bytes + ICC + every other tag checked → unchanged-since check
-  → `os.replace`. Anything that differs is an error; the original stays.
+  `HOSTILE_NO_PERCENT` (the same without the `%`), as every real file is.
+- A write goes through `write_item`: export and originals unchanged since the
+  plan → exiftool `-o` temp copy in the same folder → image bytes + ICC + XMP
+  packet + every other tag checked → flush → unchanged again → `os.replace`.
+  Anything that differs is an error; the export stays.
 - Never edit the owner's library in tests: it is `D:` (it was `G:` until
   December 2026; `G:` in these notes means it). Test on copies (scratch folder or `E:\TESTE`).
 - Commits: the owner's authorship only, no Co-Authored-By / session trailers.
@@ -192,6 +233,13 @@ The round after jxl-photo's I/O round of 14/11. Report
   changes the walk is 51 s cold, and the antivirus wait overlaps exiftool's
   work (see the decisions of 15/11). The `OPEN_AHEAD` thread opens files
   only; reading their data ahead was not tried for the planning.
+
+## State (23/12/2026)
+- v0.9.0 (R1): 565 tests, Python 3.12 to 3.15; new ones in `tests/test_r1_*.py`
+  (helpers in `tests/r1_help.py`). Copies of 26 real exports and 2 real JPEGs: the
+  same bytes and rows as v0.8.0. Not released: local tag `v0.9.0-dev1`. The owner's copy is
+  still v0.8.0; before it is replaced, both versions simulate over the library
+  and the rows are compared (needs the owner's word).
 
 ## State (15/11/2026)
 - v0.8.0 (the I/O round): `SKIP_DIRS` with `CaptureOne`, `OPEN_AHEAD`; 180

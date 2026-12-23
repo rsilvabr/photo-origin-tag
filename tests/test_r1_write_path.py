@@ -166,6 +166,26 @@ def test_a_hard_linked_export_someone_else_changed_is_not_taken_for_our_own_step
     assert p.read_bytes() == q.read_bytes() == changed[0]
 
 
+def test_a_twin_that_is_another_file_by_now_is_not_looked_at_again(
+        one, tmp_path, monkeypatch):
+    base, p = one
+    q = p.with_name("DSC_0001_again.tif")
+    os.link(p, q)
+    real_replace, changed = os.replace, []
+
+    def replace(a, b):
+        real_replace(a, b)
+        if Path(b) == p:                               # the first name is done
+            keep_date(q, lambda: flip_in_place(q))     # one file of its own now
+            keep_date(q, lambda: (shutil.copy2(q, tmp_path / "n"), q.unlink(),
+                                  shutil.move(tmp_path / "n", q)))
+            changed.append(q.read_bytes())
+    monkeypatch.setattr(pot.os, "replace", replace)
+    assert run(base, "--apply") == 1
+    assert tags(p) == JPEG_TAGS and q.read_bytes() == changed[0]
+    assert "changed while" in row(tmp_path, q)["reason"]
+
+
 def test_the_other_name_of_an_export_keeps_the_old_file(one, tmp_path):
     base, p = one
     other = base / "kept elsewhere.bin"
@@ -381,7 +401,8 @@ import photo_origin_tag as pot
 real = pot.ExifToolProcess.__init__
 def init(self):
     real(self)
-    open({pids!r}, "a").write(str(self.p.pid) + "\\n")
+    with open({pids!r}, "a") as f:
+        f.write(str(self.p.pid) + "\\n")
 pot.ExifToolProcess.__init__ = init
 {more}
 sys.exit(pot.main(sys.argv[1:]))
@@ -420,8 +441,12 @@ def test_a_killed_run_leaves_whole_exports_and_the_next_one_cleans_up(big, tmp_p
     old = exports[0].read_bytes()
     p, pids = start(tmp_path, base, "--workers", str(workers))
     try:
+        # every exiftool of the run has to be known before the kill, or one is left
+        # behind: the plan's, which writes too with one worker, and one per worker
+        want = 1 if workers == 1 else 1 + workers
         for _ in itertools.count():
-            if p.poll() is not None or temps_below(base):
+            known = pids.read_text().split() if pids.exists() else []
+            if p.poll() is not None or (len(known) == want and temps_below(base)):
                 break
             time.sleep(0.002)
         assert p.poll() is None, "it was over before it could be killed"

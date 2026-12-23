@@ -157,6 +157,23 @@ def test_an_original_open_elsewhere_waits_for_the_next_run(base, tmp_path, kind)
     assert tags(p)[1].endswith(", Adobe RGB (1998)")
 
 
+def test_an_original_that_was_open_only_while_it_was_read(base, tmp_path, monkeypatch):
+    """[old fails] free again a moment later: still nothing was read of it."""
+    orig = make_jpeg(base / "a.JPG", icc=make_icc("Adobe RGB (1998)"))
+    p = export_of(base, "a")
+    real_read = pot.read_tags
+
+    def read(paths, tag_args, **kw):
+        with held(orig, share=0):
+            return real_read(paths, tag_args, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(pot, "read_tags", read)
+        assert run(base, "--apply") == 1
+    assert tags(p) == ([], None)
+    assert run(base, "--apply") == 0
+    assert tags(p)[1] == "Source: JPEG, Adobe RGB (1998)"
+
+
 # -------------------------------------------------- the originals' folder
 def test_an_originals_folder_that_cannot_be_listed(base, tmp_path):
     """[old fails] "no original found", exit 0."""
@@ -327,6 +344,31 @@ def test_a_folder_whose_name_windows_reads_otherwise(base, tmp_path, end):
         os.rmdir("\\\\?\\" + str(twin))
 
 
+def test_a_root_whose_name_windows_reads_otherwise(base, tmp_path, capsys):
+    """[old fails] the folder without the dot was tagged."""
+    touch(base / "roll" / "a.JPG")
+    p = export_of(base / "roll", "a")
+    for name in ("roll.", "roll ", "roll.\\_EXPORT"):
+        assert run(f"{base}\\{name}", "--apply") == pot.EXIT_USAGE
+        assert "ends in a dot or a space" in capsys.readouterr().err
+    assert tags(p) == ([], None)
+
+
+def test_a_name_that_is_no_unicode_does_not_end_the_run(base, tmp_path):
+    """[old fails] everything was written and then exit 3, without a report."""
+    touch(base / "a.JPG")
+    p = export_of(base, "a")
+    odd = p.with_name("a_\ud83d.tif")
+    odd.write_bytes(p.read_bytes())
+    try:
+        assert run(base, "--apply", "--json", tmp_path / "r.json") == 1
+    finally:
+        odd.unlink()
+    assert tags(p)[1] == "Source: JPEG"
+    text = max((tmp_path / "_logs").glob("*_report.csv")).read_text(encoding="utf-8-sig")
+    assert "error,,," in text and r"a_\ud83d.tif" in text
+
+
 # ---------------------------------------------------- M9: lines of overrides.csv
 @pytest.mark.parametrize("line,stops", [
     (r"{away}\2024\x\_EXPORT\a.tif", True),
@@ -362,6 +404,20 @@ def test_a_line_that_points_nowhere_stops_the_run(base, tmp_path, capsys, line, 
         assert "matched nothing" not in out and tags(p)[1] == "Source: RAW"
     else:
         assert out.index("line 3 matched nothing") < out.index("  writing:")
+
+
+def test_a_line_whose_path_cannot_be_looked_at_stops_the_run(base, tmp_path, capsys):
+    touch(base / "a.JPG")
+    p = export_of(base, "a")
+    shut = base / "shut"
+    line = touch(shut / "b.tif")
+    ov = tmp_path / "ov.csv"
+    ov.write_text(f"path,origin\n{line},raw\n", encoding="utf-8")
+    assert pot.is_there(line) is True and pot.is_there(shut / "c.tif") is False
+    with refused(shut, "(OI)(CI)(RD,RA,REA,X)"):
+        assert pot.is_there(line) is None
+        assert run(base, "--overrides", ov, "--apply") == pot.EXIT_USAGE
+    assert "line 2:" in capsys.readouterr().err and tags(p) == ([], None)
 
 
 def test_an_overrides_file_that_cannot_be_looked_at_is_not_none(tmp_path, monkeypatch):

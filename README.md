@@ -23,7 +23,7 @@ Nothing else in the file changes: the image bytes, the colour profile and every 
 - [Safety guarantees](#safety-guarantees)
 - [JPEG-only exports (`_EXPORT\JPG_only`)](#jpeg-only-exports-_exportjpg_only)
 - [Every option](#every-option) · [Settings](#settings) · [Exit codes](#exit-codes) · [Logs](#logs)
-- [Speed](#speed) · [Running it on a schedule](#running-it-on-a-schedule)
+- [Speed](#speed) · [Running it on a schedule](#running-it-on-a-schedule) · [From another program](#from-another-program)
 - [The other script: `pastas_exportar_tiff.py`](#the-other-script-pastas_exportar_tiffpy)
 - [Tests](#tests) · [Changelog](#changelog)
 - [Related projects](#related-projects) · [Disclaimer](#disclaimer) · [License](#license)
@@ -96,16 +96,17 @@ For each export, the tool takes the file(s) beside `_EXPORT` with the longest na
 | Beside the export | Origin |
 |---|---|
 | only a RAW | RAW |
-| only a JPEG | JPEG |
+| only a JPEG | JPEG; review when the export carries a NEF's trace (below) that the JPEG does not have: it was made from a RAW that is not there any more |
 | only a TIFF | the TIFF's bit depth: `TIFF 8-bit` or `TIFF 16-bit` |
 | a Nikon NEF + a JPEG | RAW when the export carries the NEF's trace (below); otherwise JPEG with a Green label, review without one |
 | another RAW + a JPEG (Fujifilm RAF, ...) | the colour label: Blue = RAW, Green = JPEG |
 | a RAW + a TIFF (Olympus ORF + OM Workspace TIFF, ...) | the colour label: Blue = RAW, Green = the TIFF's bit depth |
+| a RAW + a HEIF (`.heic`, `.heif`, `.hif`) | the colour label: Blue = RAW, otherwise review |
 | a RAW + a JPEG + a TIFF | review; with `--trio-blue-raw`, a Blue label = RAW |
 | nothing, or anything else | review |
 | a line of `overrides.csv` | that line, always |
 
-**The NEF's trace.** When Capture One develops a Nikon NEF, the export carries tags that only the NEF had (`XMP-crd`, `ExifIFD:SubjectDistance`). Checked against a year of labelled exports, the trace agreed with the labels in every case. Its absence proves nothing, though: some Capture One recipes strip it. So a NEF+JPEG pair without the trace counts as JPEG only with a Green label. And NX Studio copies the trace into the JPEGs it makes from a NEF: when the JPEG beside the export carries it too, the trace proves nothing and the label decides.
+**The NEF's trace.** When Capture One develops a Nikon NEF, the export carries tags that only the NEF had (`XMP-crd`, `ExifIFD:SubjectDistance`). Checked against a year of labelled exports, the trace agreed with the labels in every case. Its absence proves nothing, though: some Capture One recipes strip it. So a NEF+JPEG pair without the trace counts as JPEG only with a Green label. And NX Studio copies the trace into the JPEGs it makes from a NEF: when the JPEG beside the export carries it too, the trace proves nothing and the label decides. Phones write one of the two tags into their own JPEGs, so a JPEG alone beside the export that carries it too is simply the original. A JPEG that cannot be read whole (open in another program, damaged) proves nothing either way: without a Blue label the export goes to review.
 
 **A label that contradicts the files sends the export to review**: Blue with only a JPEG beside, Green with only a RAW, Green on a NEF export that carries the trace, and so on. It is never the label that wins over a fact.
 
@@ -120,8 +121,8 @@ Where the table asks for a label, any other label (or none) sends the export to 
 
 ## Requirements & installation
 
-- **Python 3.12 or 3.13.** On 3.14 and newer, a JPEG whose archive folder cannot be opened counts as not archived and is tagged.
-- **[ExifTool](https://exiftool.org/) 13.x** on the PATH (it reads and writes every tag).
+- **Python 3.12 or newer** (tested on 3.12, 3.13, 3.14 and 3.15).
+- **[ExifTool](https://exiftool.org/) 13.x** on the PATH (it reads and writes every tag), or its full path in the environment variable `PHOTO_ORIGIN_TAG_EXIFTOOL`.
 - **`tifffile`** for `--apply` (`python -m pip install tifffile`): it reads the image bytes for the before/after check. A simulation runs without it.
 - **Windows.** It is where the tool was built and run; paths over 260 characters, Japanese names, `[ ]` and `%` in folder names all work.
 
@@ -142,7 +143,7 @@ python photo_origin_tag.py "D:\Photos\2025\250412_Park"
 ```
 
 ```
-photo-origin-tag 0.7.0 | exiftool 13.59 | SIMULATION | overrides: 0 (...\overrides.csv)
+photo-origin-tag 0.9.0 | exiftool 13.59 | SIMULATION | overrides: 0 (...\overrides.csv)
   finding exports ...
   4 export(s) below _EXPORT
   reading exports: 4/4  0:00 elapsed, ~0:00 left
@@ -186,16 +187,22 @@ The summary now says `written` instead of `write`. Run it on as many roots as yo
 |---|---|
 | `write` / `written` | will be tagged / was tagged |
 | `ok` | already carries these tags; nothing to do |
-| `review` | the rules cannot decide; left alone (`reason` says why) |
-| `refuse` | it already carries something the tool will not overwrite (below) |
+| `review` | the rules cannot decide; left alone (`reason` says why, and names a tag the export already has) |
+| `refuse` | the tool will not write into it (below) |
 | `skip` | it carries jxl-photo markers: a decoded master, not an export |
-| `error` | the write or its check failed; the file stayed as it was |
+| `error` | it could not be read, it changed meanwhile, or the write or its check failed; the file stayed as it was. A folder that could not be looked into has a row of its own |
 
-**What is refused, never overwritten:**
+What the simulation shows is what `--apply` does. A few things only the write can see, and they end as `error`: a file that is cut, a picture stored below a page (a SubIFD), a file that is open in another program, a folder the tool may not write into.
+
+**What is refused, never written:**
 
 - an export already tagged with another origin, by an earlier run or by hand: only an override replaces it;
-- a comment that is not exactly one of this tool's, even one that starts with `Source: `: never, override or not. Your own notes in "Comments" are safe, unless you write one while the tool is running, or it is only `0` or `false`;
-- a file that changes while it is being written, or is locked by another program. A change earlier in the same run is not seen: **do not export or edit photos during a run**.
+- a comment that is not exactly one of this tool's, even one that starts with `Source: `, or is only `0`: never, override or not. Your own notes in "Comments" are safe;
+- an export whose metadata ExifTool cannot read whole (any warning about its XMP, and any other that ExifTool does not call minor): what cannot be read could be lost in the write;
+- a JPEG that is archived already, or of which that cannot be told ([below](#jpeg-only-exports-_exportjpg_only));
+- a read-only file, a BigTIFF (ExifTool cannot write it) and a symbolic link.
+
+**You can go on working during a run.** An export that you save, edit or export again while the tool runs is left as it is now and listed as `error`, and so is one whose originals changed (a RAW copied beside it, a JPEG saved again). Run the tool again for those. The same goes for an original that another program keeps to itself at that moment.
 
 The same source type with another profile (the profile was read from the original, it is a fact, not a rule) is rewritten without an override.
 
@@ -209,24 +216,27 @@ D:\Photos\2025\250412_Park\_EXPORT\TIFF16\Park_web_01.tif,jpeg,renamed export of
 D:\Photos\2019\190801_Trip,raw,everything here was shot RAW only
 ```
 
-`origin` is `raw`, `jpeg`, `tiff8` or `tiff16`. The same path on two lines is accepted only with the same origin; an invalid file stops the run before it starts (exit 2). A line that matched nothing is only a warning in the summary. The paths include the drive letter: if your photo disk gets another letter, change them here.
+`origin` is `raw`, `jpeg`, `tiff8` or `tiff16`. The same path on two lines is accepted only with the same origin; an invalid file stops the run before it starts (exit 2). So does a line that points nowhere: neither its file or folder is there nor the folder that held it, or Windows does not let the tool look. The paths include the drive letter, so if your photo disk gets another letter or a folder is renamed, the run stops and names the lines; change them, or put `#` before them. A line that matched no export of this run is only a warning, given before anything is written.
 
 ## Safety guarantees
 
 - **Simulation by default.** Nothing is written without `--apply`.
-- **Never guesses.** An export with no original, an unexpected mix of originals, a missing label where one is needed or a label that contradicts the files is left alone and listed. One exception: in a NEF+JPEG pair, a JPEG that cannot be read (locked, damaged) counts as not carrying the NEF's trace.
-- **Every write is checked before it counts.** ExifTool writes a temporary copy next to the file (`<name>~origin-tag-tmp-<pid>.tif`). The copy is compared with the original: the image bytes (hashed without decompressing), the ICC profile byte for byte, and every other tag. Only the two tags written may differ, plus the bookkeeping ExifTool updates when it rewrites a file (data offsets, `XMPToolkit`). The tool then checks the original has not changed since its write began, and only then replaces it (`os.replace`, atomic). If anything differs, the copy is deleted, the original stays as it was, and the file is an `error`.
-- **A temporary copy left by a killed run is removed** on the next `--apply` run over that folder, and only when its original still exists. Until then the unfinished copy looks like one more photo: run the tool again with `--apply` before any sync or backup.
+- **Never guesses.** An export with no original, an unexpected mix of originals, a missing label where one is needed or a label that contradicts the files is left alone and listed. "Could not be read" and "could not be looked at" never count as "is not there".
+- **Every write is checked before it counts.** ExifTool writes a temporary copy next to the file (`<whole name>~origin-tag-tmp-<6 characters>x<pid>.tmp`). The copy is compared with the export: the image bytes of every page (hashed without decompressing), the ICC profile byte for byte, the XMP byte for byte when nothing is written into it, and every other tag. Only the two tags written may differ, plus the bookkeeping ExifTool updates when it rewrites a file (data offsets, `XMPToolkit`) and empty XMP lists, which it leaves out. Then the copy is flushed to the disk and takes the export's name in one step (`os.replace`). If anything differs, the copy is deleted, the export stays as it was, and the file is an `error`.
+- **Only the file it looked at is replaced.** Before the tool reads an export for the first time it notes its size, date, Windows' number for the file and the time Windows keeps of its last change, which shows even an edit that puts the old date back. It compares them again before the write and right before the replacement; the names, sizes and dates of the originals too. Any difference stops the write. (On a network share that does not give all four, it compares the ones it gets.)
+- **An export that is open in a viewer** cannot be replaced: the tool tries for a second and a half, then leaves it and says so.
+- **A temporary copy left by a killed run** is removed by the next `--apply` over that folder, and only while its export is there. Its name ends in `.tmp`, so no other program takes it for a photo. A simulation names it and removes nothing. (Copies that v0.8.0 or older left end in `.tif`, like a photo: remove those before a sync or backup.)
+- **Hard links.** An export that has a second name on the disk is written under the name the tool found; the other name keeps the old file, and the report says so.
 - **One `--apply` at a time.** A second one (a scheduled run starting while you run one by hand) stops before doing anything, exit 2: two runs would compete for the disk and remove each other's temporary copies. The lock is held by the running process, so a killed run leaves none behind.
 - **No mass rewrite without you.** With `--max-rewrites N` (meant for unattended runs), `--apply` writes nothing when more than N writes would change tags an earlier run wrote, exit 4. New exports never count. See [Settings](#settings) for what can cause one.
-- **Hostile paths.** Every file test of the suite runs in a folder with Japanese, `[ ]`, a space and `%` in its name; one test uses a path over 260 characters. (A path with `%` takes another route: Python makes the copy and ExifTool edits it in place, because ExifTool's `-o` reads `%d`, `%f`, `%e` in an output name as codes.)
+- **Hostile paths.** Every file test of the suite runs in a folder with Japanese, `[ ]`, a space and `%` in its name; one test uses a path over 260 characters. A folder whose name ends in a dot or a space is not entered and is listed as an `error`: Windows would open the folder without it.
 
 ## JPEG-only exports (`_EXPORT\JPG_only`)
 
 Some photos can no longer be exported as a TIFF (the edit was lost; only the old JPEG export is left). If you keep those in `_EXPORT\JPG_only` (loose or in subfolders), the same run tags them, with the comment only: no XMP, no `jxlphoto-origin`.
 
 - Every byte outside the JPEG's Exif segment (the image, XMP, ICC, anything after the image) is checked unchanged before the copy replaces it. In a JPEG straight from a camera or phone the Exif segment can be laid out anew: every tag is compared, but empty space goes and the maker note's bytes can change. A JPEG with no Exif at all gets a new one, with the four tags the format requires (`XResolution`, `YResolution`, `ResolutionUnit`, `YCbCrPositioning`); in a JPEG that already has Exif, a change to any of them is an error.
-- **Tag them before you archive them.** A JPEG that already has a lossless JXL archive in `_EXPORT\JXL_jpeg` (jxl-photo's "JPG ONLY" archive) is refused: tagging it would make it differ from what that archive gives back. The summary says how many `JPG_only` JPEGs are still in review.
+- **Tag them before you archive them.** A JPEG that already has a lossless JXL archive in `_EXPORT\JXL_jpeg` (jxl-photo's "JPG ONLY" archive) is refused: tagging it would make it differ from what that archive gives back. It is refused too when the tool cannot look into the archive folder. The summary says how many `JPG_only` JPEGs are still in review.
 - A NEF+JPEG pair follows the same rule as a TIFF export: without the NEF's trace, a Green label is needed (web recipes often strip the trace, and sometimes all the EXIF).
 
 ## Every option
@@ -244,6 +254,9 @@ python photo_origin_tag.py ROOT [ROOT ...] [options]
 | `--workers <n>` | files written at once (default 1; see [Speed](#speed)) |
 | `--trio-blue-raw` | a RAW + JPEG + TIFF trio beside the export with a Blue label counts as RAW (a NEF trio also needs the trace); any other label stays review, since Green cannot tell the JPEG from the TIFF |
 | `--max-rewrites <n>` | with `--apply`, write nothing (exit 4) when more than n writes would change tags an earlier run wrote; new exports never count. The report's `reason` says what each one replaces. For unattended runs |
+| `--json <file.json>` | write the plan, or the result, there as well: the rows of the report and more, [for another program](#from-another-program) |
+| `--plan <file.json>` | with `--apply` and instead of `ROOT`: write only what this simulation's `--json` file shows, and only where nothing changed since ([below](#from-another-program)) |
+| `--version` | print `photo-origin-tag 0.9.0` and stop |
 
 ## Settings
 
@@ -255,12 +268,12 @@ At the top of `photo_origin_tag.py`, under `SETTINGS (edit here)`. The ones you 
 | `EXPORT_EXTS` | `.tif`, `.tiff` | which exports are tagged |
 | `SKIP_DIRS` | `$RECYCLE.BIN`, `System Volume Information`, `CaptureOne` | folders never entered, at any depth (any case). `CaptureOne` is Capture One's own folder (settings and cache, never an export) |
 | `JPG_ONLY_FOLDER` / `JPG_ARCHIVE_FOLDER` | `JPG_only` / `JXL_jpeg` | the JPEG-only exports and their archives |
-| `RAW_EXTS` | 22 RAW extensions | what counts as a RAW beside the export |
+| `RAW_EXTS` / `HEIF_EXTS` | 22 RAW extensions / `.heic`, `.heif`, `.hif` | what counts as a RAW, or a HEIF, beside the export |
 | `LABEL_RAW` / `LABEL_NOT_RAW` | `Blue` / `Green` | the Capture One labels |
 | `TRIO_BLUE_IS_RAW` | `False` | the `--trio-blue-raw` rule, on for every run |
 | `COMMENT_PREFIX` / `COMMENTS` | `Source: ` ... | the comment's wording |
 | `PROFILE_IN_COMMENT` | `True` | add the original's profile to the comment |
-| `EXIFTOOL` | `exiftool` | the ExifTool command, or its full path |
+| `EXIFTOOL` | `exiftool` | the ExifTool command, or its full path; the environment variable `PHOTO_ORIGIN_TAG_EXIFTOOL` overrides it |
 | `MAX_REWRITES` | `None` | the `--max-rewrites` limit for every run (`None`: no limit) |
 | `LOG_DIR` | `Logs` | next to the script; the environment variable `PHOTO_ORIGIN_TAG_LOG_DIR` overrides it |
 
@@ -272,9 +285,9 @@ Changing a profile's wording (`PROFILE_EXIF_SRGB`, `PROFILE_EXIF_ADOBE`, `PROFIL
 
 | Code | Meaning |
 |---|---|
-| 0 | no file errored (also a simulation, even with files in review). Read the output too: an override line that matched nothing is only a warning, and a folder Windows refuses to list is skipped without a message |
-| 1 | some file errored and stayed as it was (the report says which) |
-| 2 | nothing ran: a root that does not exist, an invalid or missing `--overrides` file, a bad `--workers` or `--max-rewrites`, `tifffile` missing for `--apply`, ExifTool missing or not answering, another `--apply` running |
+| 0 | no file errored (also a simulation, even with files in review or refused). Read the output too: an override line that matched nothing is only a warning |
+| 1 | some file errored and stayed as it was, or a folder could not be looked into (the report says which); or the `--json` file could not be written |
+| 2 | nothing ran: a root that does not exist, an invalid or missing `--overrides` file or a line in it that points nowhere, a `--plan` that is not a simulation's, a bad `--workers` or `--max-rewrites`, `tifffile` missing for `--apply`, ExifTool missing or not answering, another `--apply` running |
 | 3 | the run was aborted (Ctrl+C or an unexpected error); the report is still written, and the files not reached stay `write`, reason `not attempted` |
 | 4 | `--apply` wrote nothing: more writes would change tags an earlier run wrote than `--max-rewrites` allows (the report lists them all, reason `not written`) |
 
@@ -282,7 +295,7 @@ Changing a profile's wording (`PROFILE_EXIF_SRGB`, `PROFILE_EXIF_ADOBE`, `PROFIL
 
 In `Logs\` next to the script: the report CSV of each run (`<date>_<time>_report.csv`) and, for `--apply`, a per-file log of what was written (`<date>_<time>_written.log`). A report that cannot be written where `--report` says lands here instead. `photo_origin_tag.lock` is the lock of the running `--apply`; the file stays and only names its last holder.
 
-When the output goes to a file instead of a console, the progress is a plain line a minute instead of one line rewritten in place.
+When the output goes to a file instead of a console, the progress is a plain line a minute (every two seconds with `--json`) instead of one line rewritten in place.
 
 ## Speed
 
@@ -296,8 +309,25 @@ A run with `--apply` before the step that builds your masters keeps new exports 
 
 - **Give it the same roots as the step that builds the masters.** If that step reads the whole drive, pass the drive (`G:\`), not a list of year folders: a list has to be edited every January, and a year folder that does not exist yet stops the run (exit 2).
 - **Pass `--max-rewrites`** (50, say): a normal run only tags new exports, which never count, so the limit only trips when something would rewrite tags of earlier runs (see [Settings](#settings)). Then nothing is written, exit 4, and you run it by hand after a look at the report and a backup.
-- **Stop the chain at exit code 2 or above** (the tool did not run, was aborted, or refused a mass rewrite), so no master is made from an untagged export that day. Exit code 1 means some files errored and stayed as they were; the rest was tagged.
+- **Stop the chain at exit code 2 or above** (the tool did not run, was aborted, or refused a mass rewrite), so no master is made from an untagged export that day. Exit code 1 means some files errored and stayed as they were, or a folder could not be looked into; the rest was tagged. A folder that Windows always refuses belongs in `SKIP_DIRS`, or every run ends with 1.
 - **Send its output to a log file** (`>> tagger.log 2>&1`): the reason for a 2 or 3 is in it, and the summary of every run.
+
+## From another program
+
+A window or a script that shows the plan, asks, and then writes exactly what it showed:
+
+```console
+python photo_origin_tag.py "D:\Photos\2025\250412_Park" --json plan.json
+python photo_origin_tag.py --apply --plan plan.json --json result.json
+```
+
+**`--json`** is written whole, under another name first, however the run ended (exit 0 to 4; after an option the tool does not know there is none). At the top: `program`, `version`, `format` (1), `apply`, `exit`, `error`, `can_write` with `cannot_write_why` (without `tifffile` an `--apply` would not start), `options`, `warnings` (each with a `code`: `override_unused`, `old_leftover`, `too_many_rewrites`), `leftovers` (temporary copies still there) and `items`. An item has the columns of the report except `model`, and:
+
+- `code`: the reason in one fixed word, for a program that says it in another language. `review`: `no_original` `needs_label` `label_contradicts` `trace_unclear` `jpeg_unreadable` `depth` `mix`. `refuse` and `skip`: `other_origin` `comment` `archived` `archive_unclear` `xmp` `read_only` `bigtiff` `link` `mark`. `error`: `unreadable` `changed` `originals_changed` `original_open` `open_elsewhere` `gone` `check` `folder`, and `archived` or `archive_unclear` when that happened during the run. `write` in the result of an `--apply`: `not_attempted` `held`;
+- `comment`, `relation_add`, `relation_remove`: what is written; `rewrite`: whether it changes tags of an earlier run;
+- `seen`, `beside`: what the export and its originals were. Text, to be kept as it is.
+
+**`--plan`** can only take away. You may delete rows from the file; the tool plans the exports in it anew and writes one only when the export, its originals and the tags to be written are still those of its row. Anything else is an `error` (`changed`, `originals_changed`) and stays as it is; an export that was tagged meanwhile is `ok`. What is written never comes from the file, and nothing outside it is touched. Give it the same `--trio-blue-raw` and `--overrides` as the simulation.
 
 ## The other script: `pastas_exportar_tiff.py`
 
@@ -316,13 +346,14 @@ python pastas_exportar_tiff.py --no-web   # scan + the .md list only
 python -m pytest tests -q
 ```
 
-180 tests, with the real ExifTool (they are skipped without it). Every file test runs in a folder with Japanese, `[ ]`, a space and `%` in its name; the main fixtures run a second time without the `%`, because the two take different write routes. Every rule of [How it decides](#how-it-decides), every refusal, the re-run, the rollback when a check fails, compressed and uncompressed TIFFs. One end-to-end test runs jxl-photo's encoder on a tagged export when a jxl-photo checkout sits beside this repo (skipped otherwise).
+565 tests, with the real ExifTool (they are skipped without it); about two minutes with `pytest-xdist` and `-n 6`. Every file test runs in a folder with Japanese, `[ ]`, a space and `%` in its name; the main fixtures run a second time without the `%`. Every rule of [How it decides](#how-it-decides), every refusal, the re-run, the rollback when a check fails, compressed and uncompressed TIFFs, a run that is killed or stopped in the middle of a write, and what another program does to a photo meanwhile. One end-to-end test runs jxl-photo's encoder on a tagged export when a jxl-photo checkout sits beside this repo (skipped otherwise).
 
 ## Changelog
 
 | Version | Date | What it added |
 |---|---|---|
-| **v0.8.0** | 2026-11-15 | Faster runs on a cold disk: the walk never enters Capture One's own folders (`CaptureOne`: settings and cache, never an export), and the planning opens each file ahead of ExifTool so an on-access antivirus scan overlaps ExifTool's work (`OPEN_AHEAD`). Same tags written, same reports |
+| **v0.9.0** | not released | You can go on working during a run: an export or an original that changed since the tool first read it is left alone and listed. What cannot be read or looked at (a JPEG open elsewhere, an archive folder, a folder Windows refuses, a damaged XMP) no longer counts as "is not there". Stricter: a RAW + HEIF pair needs a Blue label, and an export with a NEF's trace but only a JPEG beside it goes to review; a line of `overrides.csv` that points nowhere stops the run. Temporary copies end in `.tmp`; exports of three pages and more are tagged; Python 3.14 and 3.15. For other programs: `--json`, `--apply --plan`, `--version`, `PHOTO_ORIGIN_TAG_EXIFTOOL` |
+| v0.8.0 | 2026-11-15 | Faster runs on a cold disk: the walk never enters Capture One's own folders (`CaptureOne`: settings and cache, never an export), and the planning opens each file ahead of ExifTool so an on-access antivirus scan overlaps ExifTool's work (`OPEN_AHEAD`). Same tags written, same reports |
 | v0.7.0 | 2026-11-12 | Fixes from a review: a whole drive as the root (recycle bin skipped, names filtered before any path is made); exit 2 without a working ExifTool, for a missing `--overrides` file and while another `--apply` runs (lock); a report that cannot be written goes to `Logs\` instead of aborting the run; `--max-rewrites` (exit 4); the reason names the warning that kept a profile out; plain progress lines in a log; the checklist scans every year folder from `YEARS_FROM` on, and serves its page only to this machine |
 | v0.6.0 | 2026-11-11 | `--trio-blue-raw`: a Blue RAW+JPEG+TIFF trio can count as RAW |
 | v0.5.0 | 2026-11-11 | Fixes from an audit: paths with `%`; a NEF+JPEG pair without the trace needs a Green label; NX Studio JPEGs carrying the trace; exit codes 0–3 |

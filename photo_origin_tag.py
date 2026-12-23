@@ -184,7 +184,7 @@ EXIT_USAGE = 2                       # bad arguments or configuration, no exifto
                                      # another --apply running: nothing ran
 EXIT_ABORTED = 3                     # the run was aborted (exception, Ctrl+C)
 EXIT_TOO_MANY_REWRITES = 4           # more rewrites than --max-rewrites: nothing written
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 # ============================================================================
 
 _KINDS = tuple(COMMENTS)
@@ -1492,21 +1492,11 @@ def replace_patiently(tmp, dst, check=lambda: None):
 
 def _take_place(tmp: Path, it: Item):
     """Put the finished copy in the export's place. That moves the change time
-    of the file's other names (hard links): the exports among them that were
-    unchanged until now are looked at again."""
-    twins = []
-
-    def check():
-        check_same(it)
-        twins.clear()
-        for o in it.twins:
-            try:
-                if o.seen is not None and same_file(o.seen, look(o.path)):
-                    twins.append(o)
-            except OSError:
-                pass
-    replace_patiently(tmp, it.path, check)
-    for o in twins:
+    of the file's other names (hard links), which is this run's own step: the
+    exports among them that still are that file are looked at again. It was
+    unchanged the moment before: check_same has just said so of this name."""
+    replace_patiently(tmp, it.path, lambda: check_same(it))
+    for o in it.twins:
         try:
             now = look(o.path)
         except OSError:
@@ -1786,7 +1776,9 @@ def build_items(exports, overrides, trio_blue_raw=TRIO_BLUE_IS_RAW):
         if src is not None:
             it.profile = profile_label(orig_meta.get(_key(src)))
         plan_item(it, m, ov is not None)
-        if it.action == "write" and src is not None and not _opens(src):
+        # no answer at all = exiftool could not open it, even if it is free again now
+        if it.action == "write" and src is not None and (
+                orig_meta.get(_key(src)) is None or not _opens(src)):
             it.action, it.code = "error", "original_open"
             it.reason = (f"the original is open in another program, so its colour profile "
                          f"cannot be read: run again ({src.name})")
@@ -1818,7 +1810,8 @@ def _pair_hard_links(items):
 
 def write_report(items, path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+    # backslashreplace: Windows allows names that are no valid Unicode
+    with open(path, "w", encoding="utf-8-sig", errors="backslashreplace", newline="") as f:
         w = csv.writer(f)
         w.writerow(["action", "origin", "decided_by", "reason", "label",
                     "model", "original", "profile", "path"])
@@ -2151,6 +2144,9 @@ def _main(a, out: Outcome) -> int:
                 raise UsageError(out.cannot_write) from None
     rows = load_plan(a.plan) if a.plan else None
     for r in a.roots:
+        if any(s[-1] in ". " and s not in (".", "..") for s in re.split(r"[\\/]+", r) if s):
+            raise UsageError(f"a name that ends in a dot or a space, and Windows would "
+                             f"open the one without it: {r}")
         if not os.path.exists(r):
             raise UsageError(f"not found: {r}")
     # a file named by hand that is not there is a typo, not "no overrides"

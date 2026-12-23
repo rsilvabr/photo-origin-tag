@@ -1,11 +1,11 @@
-# photo-origin-tag: especificação (07/11/2026; atualizada em 15/11/2026, v0.8.0)
+# photo-origin-tag: especificação (07/11/2026; atualizada em 23/12/2026, v0.9.0)
 
 Carimba nos TIFFs exportados pelo Capture One **de onde a foto veio**
 (RAW, JPEG, TIFF 8-bit ou TIFF 16-bit), antes do jxl-photo transformá-los em
 master. A regra nasceu do fluxo do dono (C1, NX Studio, OM Workspace, layout
 `<câmera>\_EXPORT\TIFF16`). Repo público desde 12/11/2026: nada pessoal nos
 arquivos versionados (nomes reais de pastas, pessoas, lugares). O dono roda a
-cópia em `..\photo-origin-tag_LOCAL` (§5). `G:` neste texto é o disco das
+cópia em `..\jxl-photo_LOCAL\origin_tag` (§5). `G:` neste texto é o disco das
 fotos até dezembro de 2026; hoje é o `D:`.
 
 ## 1. O que é gravado no TIFF
@@ -70,12 +70,19 @@ fotos até dezembro de 2026; hoje é o `D:`.
      `XMP-crd` (14 casos reais) e o C1 o copia para o export. Por isso, quando
      o export tem o sinal, sem override e sem label azul, lê-se também o JPEG
      ao lado: se ele carrega o sinal, o sinal do export não vale e decide o
-     label (verde = JPEG; qualquer outro = revisão). JPEG ilegível conta como
-     sem o sinal.
+     label (verde = JPEG; qualquer outro = revisão).
+   - (23/12, v0.9.0) JPEG que não pode ser lido por inteiro (aberto em outro
+     programa, vazio, XMP quebrado) não prova nada: sem label azul, revisão.
+     Antes contava como sem o sinal.
+   - (23/12, v0.9.0) Só um JPEG ao lado e o export tem o sinal: se o JPEG também
+     tem (celular), JPEG; se não tem, ou não pode ser lido, revisão (o NEF foi
+     movido).
    - Outra marca (Fuji RAF, ...): não há sinal na máquina → decide o label do
      C1 (azul = RAW, verde = JPEG). O relatório marca "decidido pelo label".
 4. **Par RAW+TIFF (Olympus: ORF + TIF do OM Workspace):** decide o label
    (azul = RAW, verde = profundidade do TIF).
+4a. **Par RAW+HEIF** (`.heic .heif .hif`; v0.9.0): azul = RAW, senão revisão. Um
+   HEIF em qualquer outra combinação também vai para revisão.
 4b. **Trio RAW+JPEG+TIFF** (os `DSCF` RAF+JPG+TIF da S5Pro): revisão por
    padrão. Com `--trio-blue-raw` (v0.6.0, configuração `TRIO_BLUE_IS_RAW`,
    desligada no script, ligada pelo dono nos presets em 11/11): label azul =
@@ -84,6 +91,8 @@ fotos até dezembro de 2026; hoje é o `D:`.
    G:\2024-2026: os 18 trios reais são todos `DSCF` azuis.
 5. **Overrides** (`overrides.csv`: caminho de arquivo ou de pasta → origem,
    com observação) vencem tudo. É onde ficam as conferências manuais do dono.
+   (v0.9.0) Linha cujo caminho não existe, nem a pasta dele, ou que não pode ser
+   olhada → a execução não começa, código 2, na simulação também.
 6. **Nunca chuta.** Fica sem carimbo e vai para a lista de revisão: sem
    original ao lado, combinação não prevista, label contradizendo um sinal de
    máquina sem override, label ausente quando a regra precisa dele.
@@ -105,9 +114,12 @@ fotos até dezembro de 2026; hoje é o `D:`.
   N escritas que mudam tags de uma execução anterior (comentário deste script
   trocado, token removido) → nada é gravado, código 4, e o relatório diz o que
   cada uma troca (`replaces ...`, `removes ...`). Export novo nunca conta.
-- Arquivo modificado durante a própria escrita, travado ou em uso → recusa.
-  Uma mudança anterior na mesma execução não é vista: não exportar nem editar
-  fotos enquanto o script roda.
+- (v0.9.0) Export ou original que mudou desde a primeira leitura da execução →
+  erro, o export fica como está. Vale para comentário, export novo e gravação no
+  lugar com a data devolvida (tamanho, data, id do arquivo e hora de mudança do
+  NTFS; dos originais, nome, tamanho e data). Travado ou em uso → erro.
+- (v0.9.0) Metadado que o exiftool não lê por inteiro (aviso sobre o XMP, ou
+  aviso que não seja `[minor]`), arquivo só de leitura, BigTIFF, link → recusa.
 
 ## 4. Segurança da escrita
 
@@ -115,25 +127,27 @@ fotos até dezembro de 2026; hoje é o `D:`.
 - exiftool só via argfile com `-charset filename=utf8` (caminhos em japonês,
   `[ ]`, `%`, mais de 260 caracteres).
 - Antes e depois da escrita, em cada arquivo:
-  - hash dos bytes da imagem (strips/tiles lidos sem descomprimir) → idêntico;
+  - hash dos bytes da imagem de cada página (strips/tiles lidos sem
+    descomprimir) → idêntico;
+  - (v0.9.0) o XMP como está gravado (tag 700), quando nada é escrito nele;
   - perfil ICC (bytes) → idêntico;
   - todas as tags (`exiftool -j -G1 -a`) → idênticas, exceto as duas escritas.
   Se algo diferir, o original fica como estava e o arquivo é marcado ERRO.
 - Não há backup nem restauração: o exiftool escreve uma **cópia temporária**
-  na mesma pasta (`<nome>~origin-tag-tmp-<pid><ext>`), a cópia é conferida
-  (bytes da imagem, ICC e todas as outras tags), confere-se que o original não
-  mudou desde o início da escrita dele, e só então `os.replace` troca o
-  original pela cópia.
+  na mesma pasta (`<nome inteiro>~origin-tag-tmp-<6 hex>x<pid>.tmp`; até a
+  v0.8.0 terminava em `.tif` e um sync a tomava por foto), a cópia é conferida
+  (bytes da imagem, ICC, XMP e todas as outras tags) e descarregada no disco,
+  confere-se que o export e os originais não mudaram desde a primeira leitura, e
+  só então `os.replace` troca o export pela cópia (tentado por 1,5 s se outro
+  programa o tem aberto, conferindo de novo antes de cada tentativa).
 - Caminho com `%`: o `-o` do exiftool lê `%d %f %e %c` (com modificadores) no
-  nome de saída como códigos de formato, e `%%` não é escape (exiftool 13.59):
-  o arquivo dá erro e sobra uma cópia numa árvore de pastas nova. Para esses
-  caminhos o Python faz a cópia e o exiftool a edita no lugar
-  (`-overwrite_original`; o temporário do próprio exiftool,
-  `<cópia>_exiftool_tmp`, também é limpo). Sem `%` segue o `-o`, o caminho de
-  todos os arquivos reais.
+  nome de saída como códigos de formato, e `%%` não é escape (exiftool 13.59).
+  Mas `%%c` é um código, e dá um `%`: cada `%` do caminho vai como `%%c`
+  (v0.9.0). Há um só caminho de escrita; a cópia editada no lugar acabou.
 - Códigos de saída: 0 = ok; 1 = algum arquivo deu erro e ficou como estava;
   2 = uso/configuração, nada rodou (raiz inexistente, `overrides.csv`
-  inválido, `--overrides` que não existe, `--workers`/`--max-rewrites`
+  inválido ou com linha que não aponta para nada, `--plan` que não é de uma
+  simulação, `--overrides` que não existe, `--workers`/`--max-rewrites`
   inválido, falta `tifffile`, exiftool ausente ou que não responde, outro
   `--apply` rodando); 3 = execução abortada (exceção, Ctrl+C); 4 =
   `--max-rewrites` estourado, nada gravado. O relatório CSV é gravado sempre
@@ -150,6 +164,13 @@ fotos até dezembro de 2026; hoje é o `D:`.
 - (v0.7.0) O resumo vem ANTES do relatório. Relatório que não pode ser gravado
   onde o `--report` diz (aberto no Excel) vai para `Logs\` com um aviso; antes
   isso virava código 3 depois de gravar os arquivos, e a tarefa parava o dia.
+- (v0.9.0) Pasta que o Windows não deixa listar, ou cujo nome termina em ponto
+  ou espaço (o Windows abriria a pasta sem ele) → linha `error` própria, código 1.
+  O mesmo arquivo por dois caminhos (junction) conta uma vez; hard links são dois.
+- (v0.9.0) Para outro programa: `--json` (plano ou resultado, gravado inteiro),
+  `--apply --plan` (só o que a simulação mostrou e que não mudou; o que é gravado
+  vem do plano novo, nunca do arquivo), `--version`, `PHOTO_ORIGIN_TAG_EXIFTOOL`.
+  O formato está no README, "From another program".
 - Um export que o exiftool não consegue ler como o tipo da extensão (vazio,
   1 byte, JPEG com extensão `.tif`) é `error` já na simulação.
 - Relatório CSV + log por execução: cada arquivo com origem, como foi
@@ -168,8 +189,8 @@ fotos até dezembro de 2026; hoje é o `D:`.
 
 - Agora: rodar em todo o G: (2024 → 2026), conferir a lista de revisão,
   depois `--apply`, depois o REBUILD dos masters.
-- Onde roda (12/11): `..\photo-origin-tag_LOCAL`, sem git, como o
-  `jxl-photo_LOCAL` e o `tiff-workflow_LOCAL`. Lá ficam cópias idênticas dos
+- Onde roda (dezembro de 2026): `..\jxl-photo_LOCAL\origin_tag`, sem git (antes,
+  `..\photo-origin-tag_LOCAL`). Lá ficam cópias idênticas dos
   dois `.py` do repo, o `overrides.csv` real do dono, os `Logs\` e o estado do
   checklist (`Logs\pastas_exportar_tiff.state.json`). A tarefa agendada, o
   `JXL 9` e o `EXPORT - FALTA TIFF.bat` chamam a cópia de lá. O

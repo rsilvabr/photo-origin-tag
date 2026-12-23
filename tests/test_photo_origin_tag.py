@@ -598,11 +598,22 @@ HAVE_CODECS = all(shutil.which(t) for t in ("cjxl", "djxl", "exiftool", "magick"
 
 @pytest.mark.skipif(not (HAVE_CODECS and (JXL_PHOTO / "jxl_tiff_encoder.py").exists()),
                     reason="needs jxl-photo beside this repo and cjxl/djxl/magick")
-def test_jxl_photo_master_inherits_origin_and_comment(tmp_path):
+def test_jxl_photo_master_inherits_origin_and_comment(tmp_path, monkeypatch):
+    """And a temporary copy that a killed run left is no photo to jxl-photo."""
     base = tmp_path / HOSTILE / "01_C5050"
     make_jpeg(base / "P1010001.JPG", exif_args=["-ExifIFD:ColorSpace#=1"])
     p = export_of(base, "P1010001", "Green")
-    assert run(base, "--apply") == 0
+    real_run, left = pot.run_exiftool, []
+
+    def keep_the_temp(args, **kw):
+        r = real_run(args, **kw)
+        for f in p.parent.glob(f"*{pot.TEMP_MARK}*") if "-o" in args else ():
+            left.append((f, f.read_bytes()))
+        return r
+    with monkeypatch.context() as m:
+        m.setattr(pot, "run_exiftool", keep_the_temp)
+        assert run(base, "--apply") == 0
+    left[0][0].write_bytes(left[0][1])               # as a kill would leave it
     env = dict(os.environ, JXLPHOTO_LOG_DIR=str(tmp_path / "_jxlogs"),
                JXLPHOTO_JXL_THUMB="0")
     r = subprocess.run([sys.executable, str(JXL_PHOTO / "jxl_tiff_encoder.py"),
@@ -612,6 +623,8 @@ def test_jxl_photo_master_inherits_origin_and_comment(tmp_path):
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     jxl = p.with_suffix(".jxl")
     assert jxl.exists(), r.stdout[-2000:]
+    assert [f.name for f in p.parent.glob("*.jxl")] == [jxl.name]
+    assert pot.TEMP_MARK not in r.stdout + r.stderr
     rc, so, se = pot.run_exiftool(["-j", "-G1", "-n", "-XMP-dc:Relation",
                                    "-XPComment", str(jxl)])
     e = json.loads(so)[0]

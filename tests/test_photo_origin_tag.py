@@ -38,8 +38,8 @@ def _isolated(tmp_path, monkeypatch):
 
 
 def _icc():
-    # a blob exiftool cannot parse: only its bytes matter (an export's ICC)
-    return bytes(range(256)) * 4
+    # an export's profile; one exiftool cannot parse would refuse the export
+    return make_icc("made for a test")
 
 
 def make_icc(desc: str) -> bytes:
@@ -59,7 +59,7 @@ def make_icc(desc: str) -> bytes:
 
 
 def make_tiff(path: Path, bits=16, compression=None, icc=True):
-    """icc: True = an unparseable blob, bytes = that profile, False = none."""
+    """icc: True = a small sound one, bytes = that profile, False = none."""
     path.parent.mkdir(parents=True, exist_ok=True)
     dt = np.uint16 if bits == 16 else np.uint8
     rng = np.random.default_rng(len(path.name))

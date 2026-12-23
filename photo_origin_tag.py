@@ -70,12 +70,18 @@ RAW_EXTS = (".nef", ".nrw", ".orf", ".cr2", ".cr3", ".crw", ".arw", ".srf",
 # the export does not carry it.
 SIGNAL_RAW_EXTS = (".nef", ".nrw")
 SIGNAL_TAGS = ["-XMP-crd:all", "-ExifIFD:SubjectDistance"]
+# With a question where "no such tag" decides something: was the file read whole?
+# Every warning (-a, family 4 numbers them), not only the first (metadata_problem).
+WHOLE_TAGS = ["-File:FileType", "-ExifTool:Error", "-ExifTool:Warning"]
+WHOLE_ARGS = ["-fast2", "-a", "-G1:4"]
 # What exiftool must say a readable export is (File:FileType), by extension.
 TIFF_FILETYPES = ("TIFF", "BTF")
 JPEG_FILETYPES = ("JPEG",)
 JPEG_EXTS = (".jpg", ".jpeg")
 TIFF_EXTS = (".tif", ".tiff")
-ORIGINAL_EXTS = (*RAW_EXTS, *JPEG_EXTS, *TIFF_EXTS)
+HEIF_EXTS = (".heic", ".heif", ".hif")          # an original with no origin of its own:
+                                                # it only makes a RAW beside it need a label
+ORIGINAL_EXTS = (*RAW_EXTS, *JPEG_EXTS, *TIFF_EXTS, *HEIF_EXTS)
 LABEL_RAW = "Blue"                   # C1 colour label: exported from a RAW
 LABEL_NOT_RAW = "Green"              # C1 colour label: exported from JPEG/TIFF
 # A RAW + JPEG + TIFF trio beside the export with a Blue label counts as RAW
@@ -157,11 +163,11 @@ REPLACE_PAUSES = (0, 0.05, 0.1, 0.2, 0.4, 0.75)
 # error and the copy is discarded.
 REWRITE_VOLATILE = {
     "XMP-x:XMPToolkit",
-    "IFD0:StripOffsets", "IFD0:TileOffsets",
-    "IFD1:StripOffsets", "IFD1:TileOffsets",
     "IFD0:ExifOffset", "IFD0:GPSInfo", "IFD0:XMP", "IFD0:IPTC-NAA",
     "ExifIFD:InteropOffset",
 }
+# The same on every page, however many the file has: where its data begins.
+PAGE_OFFSETS = re.compile(r"IFD\d+:(?:Strip|Tile)Offsets")
 # In a JPEG, exiftool reports these as positions in the file, and they move when
 # the Exif segment grows. What they point to is checked: the thumbnail is a tag
 # of its own, and the images after the scan are in the JPEG fingerprint.
@@ -628,12 +634,31 @@ def jpg_archive_path(path: Path) -> Path:
             / Path(*_below_export(path)[1:], path.stem + ".jxl"))
 
 
-def _walk(root: Path):
+def _walk(root: Path, problems=None):
     """(folder, sorted file names) for every folder below root, in a stable
-    order, never entering SKIP_DIRS."""
+    order, never entering SKIP_DIRS. What Windows refuses to list, and a folder
+    whose name ends in a dot or a space (Windows opens the one without it), is
+    not entered and is added to the list `problems` as (folder, why)."""
     skip = {s.casefold() for s in SKIP_DIRS}
-    for dp, dns, fns in os.walk(root):
-        dns[:] = sorted(d for d in dns if d.casefold() not in skip)
+    if problems is None:
+        problems = []
+
+    def refused(e):
+        if getattr(e, "winerror", None) == 1921:  # a junction to a folder above it,
+            return                                # 63 times round: all found already
+        problems.append((e.filename or str(root), e.strerror or str(e)))
+    for dp, dns, fns in os.walk(root, onerror=refused):
+        enter = []
+        for d in sorted(dns):
+            if d.casefold() in skip:
+                continue
+            if d[-1] in ". ":
+                why = ("its name ends in a dot or a space, and Windows would open "
+                       "the folder without it")
+                problems.append((os.path.join(dp, d), why))
+                continue
+            enter.append(d)
+        dns[:] = enter
         yield Path(dp), sorted(fns)
 
 
@@ -697,10 +722,11 @@ def _is_export_name(fn: str, below) -> bool:
                                   and below[0].casefold() == JPG_ONLY_FOLDER.casefold())
 
 
-def find_exports(roots, temps=None):
+def find_exports(roots, temps=None, problems=None):
     """Every export below the roots. A whole drive is millions of files: the
     names are filtered before any Path is made. The temporary copies a killed
-    run left are added to the list `temps`."""
+    run left are added to the list `temps`, the folders that could not be
+    looked into to `problems` (_walk)."""
     found, seen = [], set()
 
     def add(p):
@@ -709,11 +735,11 @@ def find_exports(roots, temps=None):
             found.append(p)
     for root in roots:
         root = Path(root)
-        if root.is_file():
+        if os.path.isfile(root):
             if _is_export_name(root.name, _below_export(root)):
                 add(root)
             continue
-        for folder, names in _walk(root):
+        for folder, names in _walk(root, problems):
             below = _below_export(folder / "_")      # the same for every file in it
             if below is None:
                 continue
@@ -812,8 +838,6 @@ def load_overrides(path: Path):
     """overrides.csv: path,origin,note (UTF-8, header row). A path names a
     file or a folder; the most specific match wins. The same path twice is
     fine with the same origin (the first line stays) and an error otherwise."""
-    if not path.exists():
-        return []
     out, seen = [], {}
     try:
         with open(path, encoding="utf-8-sig", newline="") as f:
@@ -842,6 +866,8 @@ def load_overrides(path: Path):
                     continue                      # same origin twice: the first stays
                 seen[k] = Override(k, o, (row.get("note") or "").strip(), n)
                 out.append(seen[k])
+    except FileNotFoundError:
+        return []                         # one that cannot be looked at is not "none"
     except UnicodeDecodeError:
         raise UsageError(f'{path}: not UTF-8 (save it as "CSV UTF-8")') from None
     except csv.Error as e:
@@ -849,6 +875,35 @@ def load_overrides(path: Path):
     except OSError as e:                          # a folder, locked, no permission
         raise UsageError(f"{path}: cannot be read ({e})") from None
     return out
+
+
+def is_there(path):
+    """True, False, or None: it cannot be looked at. os.path.exists says False
+    for the last one, and Path.exists too from Python 3.14 on."""
+    try:
+        os.stat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+
+
+def check_overrides(overrides, source):
+    """A line that points nowhere (the disk has another letter now, a folder was
+    renamed, a share is away) corrects nothing, and the rules would decide what
+    it is there to settle: UsageError. Only the file or folder itself may be
+    gone, as long as the folder it was in is there."""
+    bad = []
+    for ov in overrides:
+        there = is_there(ov.path) if os.path.isabs(ov.path) else None
+        if not there and not (there is False
+                              and is_there(os.path.dirname(ov.path.rstrip("\\/")))):
+            bad.append(f"  line {ov.line}: {ov.path}")
+    if bad:
+        raise UsageError(f"{source}: the path of {len(bad)} line(s) is not there, nor is "
+                         f"its folder, or it cannot be looked at. Change it or put # "
+                         f"before it:\n" + "\n".join(bad))
 
 
 def find_override(path: Path, overrides):
@@ -870,6 +925,7 @@ class Decision:
     by: str = ""              # how it was decided
     review: str = ""          # why it needs a human, when kind is None
     original: str = ""        # the original's file name(s)
+    code: str = ""            # the review in one fixed word
 
 
 def _depth_kind(bits):
@@ -904,15 +960,17 @@ def classify(exts: dict, meta: dict, tiff_bits=None, override=None,
     meta:            the export's exiftool entry (-G1 keys).
     tiff_bits:       BitsPerSample of the original TIFF, when there is one.
     override:        an Override, which wins over everything.
-    jpeg_has_signal: in a NEF+JPEG pair, the JPEG beside carries the RAW signal
-                     too (NX Studio copies it), so the export's signal proves
-                     nothing and only the label decides.
+    jpeg_has_signal: asked when the export carries the RAW signal and a JPEG is
+                     beside it. True: that JPEG carries it too (NX Studio copies
+                     it, phones write it), so in a NEF+JPEG pair it proves
+                     nothing and only the label decides. None: the JPEG could
+                     not be read, which is not "it does not carry it".
     trio_blue_raw:   a RAW+JPEG+TIFF trio with a Blue label counts as RAW
                      (TRIO_BLUE_IS_RAW, --trio-blue-raw)."""
     # sidecars (.xmp, ...) beside the original are not originals
     others = sorted(exts.values())
     exts = {e: n for e, n in exts.items()
-            if e in RAW_EXTS or e in JPEG_EXTS or e in TIFF_EXTS}
+            if e in ORIGINAL_EXTS}
     names = "+".join(sorted(exts.values()))
     if override is not None:
         return Decision(override.origin, f"override (line {override.line})",
@@ -921,33 +979,47 @@ def classify(exts: dict, meta: dict, tiff_bits=None, override=None,
     raw = sorted(e for e in exts if e in RAW_EXTS)
     jpg = [e for e in exts if e in JPEG_EXTS]
     tif = sorted(e for e in exts if e in TIFF_EXTS)
+    heif = [e for e in exts if e in HEIF_EXTS]
     signal = has_signal(meta)
 
-    def review(why):
-        return Decision(None, "", why, names)
+    def review(code, why):
+        return Decision(None, "", why, names, code)
 
     if not exts:
         if others:
-            return review(f"no original found beside the export (only "
+            return review("no_original", f"no original found beside the export (only "
                           f"{', '.join(others)}, not a RAW/JPEG/TIFF)")
-        return review("no original found beside the export")
+        return review("no_original", "no original found beside the export")
+    if heif:
+        if raw and not jpg and not tif:
+            if label == LABEL_RAW:
+                return Decision("raw", "RAW+HEIF pair, label Blue", original=names)
+            return review("needs_label", f"RAW+HEIF pair without a Blue label ({label or 'none'})")
+        return review("mix", f"a HEIF beside the export, which no rule covers: {names}")
     if raw and jpg and not tif:
         if all(e in SIGNAL_RAW_EXTS for e in raw):
             if label == LABEL_RAW and not signal:
-                return review("label Blue but no RAW signal in a NEF+JPEG pair")
+                return review("label_contradicts",
+                              "label Blue but no RAW signal in a NEF+JPEG pair")
+            if signal and jpeg_has_signal is None and label != LABEL_RAW:
+                return review("jpeg_unreadable", "the JPEG beside could not be read, and "
+                              "without it the export's RAW signal is no proof: needs a "
+                              "Blue label or a JPEG that can be read")
             if signal and jpeg_has_signal:
                 # the signal is no proof: the JPEG beside has it too
                 if label == LABEL_NOT_RAW:
                     return Decision("jpeg", "NEF+JPEG pair, the JPEG carries the "
                                     "signal too, label Green", original=names)
-                return review("RAW signal, but the JPEG beside carries it too "
+                return review("needs_label", "RAW signal, but the JPEG beside carries it too "
                               "(NX Studio?): needs a Blue or Green label")
             if label == LABEL_NOT_RAW and signal:
-                return review("label Green but the export carries a RAW signal")
+                return review("label_contradicts",
+                              "label Green but the export carries a RAW signal")
             if not signal and label != LABEL_NOT_RAW:
                 # a missing signal proves nothing (Capture One's WEB recipe
                 # drops it): only a Green label makes it a JPEG
-                return review("NEF+JPEG pair without a RAW signal or a Green label")
+                return review("needs_label",
+                              "NEF+JPEG pair without a RAW signal or a Green label")
             return Decision("raw" if signal else "jpeg",
                             "NEF+JPEG pair, RAW signal" if signal
                             else "NEF+JPEG pair, no RAW signal, label Green",
@@ -956,40 +1028,49 @@ def classify(exts: dict, meta: dict, tiff_bits=None, override=None,
             return Decision("raw", "RAW+JPEG pair, label Blue", original=names)
         if label == LABEL_NOT_RAW:
             return Decision("jpeg", "RAW+JPEG pair, label Green", original=names)
-        return review(f"RAW+JPEG pair without a Blue/Green label ({label or 'none'})")
+        return review("needs_label",
+                      f"RAW+JPEG pair without a Blue/Green label ({label or 'none'})")
     if raw and tif and not jpg:
         if label == LABEL_RAW:
             return Decision("raw", "RAW+TIFF pair, label Blue", original=names)
         if label == LABEL_NOT_RAW:
             k = _depth_kind(tiff_bits)
             if k is None:
-                return review(_depth_review(tiff_bits))
+                return review("depth", _depth_review(tiff_bits))
             return Decision(k, "RAW+TIFF pair, label Green, TIFF depth",
                             original=names)
-        return review(f"RAW+TIFF pair without a Blue/Green label ({label or 'none'})")
+        return review("needs_label",
+                      f"RAW+TIFF pair without a Blue/Green label ({label or 'none'})")
     if raw and not jpg and not tif:
         if label == LABEL_NOT_RAW:
-            return review("label Green but only a RAW beside the export")
+            return review("label_contradicts", "label Green but only a RAW beside the export")
         return Decision("raw", "only a RAW beside", original=names)
     if jpg and not raw and not tif:
         if label == LABEL_RAW:
-            return review("label Blue but only a JPEG beside the export")
+            return review("label_contradicts", "label Blue but only a JPEG beside the export")
+        if signal and jpeg_has_signal is None:
+            return review("jpeg_unreadable", "the export carries a RAW signal, and the JPEG "
+                          "beside it could not be read to see whether it comes from there")
+        if signal and not jpeg_has_signal:
+            return review("trace_unclear", "the export carries a RAW signal that the JPEG "
+                          "beside does not: was it made from a RAW that is not here any more?")
         return Decision("jpeg", "only a JPEG beside", original=names)
     if tif and not raw and not jpg:
         k = _depth_kind(tiff_bits)
         if k is None:
-            return review(_depth_review(tiff_bits))
+            return review("depth", _depth_review(tiff_bits))
         if label == LABEL_RAW and k == "tiff8":
-            return review("label Blue but the original is an 8-bit TIFF")
+            return review("label_contradicts", "label Blue but the original is an 8-bit TIFF")
         return Decision(k, "only a TIFF beside, TIFF depth", original=names)
     if raw and jpg and tif and trio_blue_raw:
         if label != LABEL_RAW:
-            return review("RAW+JPEG+TIFF beside the export: only a Blue label "
-                          "decides (Green cannot tell JPEG from TIFF)")
+            return review("needs_label", "RAW+JPEG+TIFF beside the export: only a Blue "
+                          "label decides (Green cannot tell JPEG from TIFF)")
         if all(e in SIGNAL_RAW_EXTS for e in raw) and not signal:
-            return review("label Blue but no RAW signal in a NEF+JPEG+TIFF trio")
+            return review("label_contradicts",
+                          "label Blue but no RAW signal in a NEF+JPEG+TIFF trio")
         return Decision("raw", "RAW+JPEG+TIFF trio, label Blue", original=names)
-    return review(f"unexpected originals beside the export: {names}")
+    return review("mix", f"unexpected originals beside the export: {names}")
 
 
 # ---------------------------------------------------------------------------
@@ -1098,21 +1179,72 @@ class Item:
     big: bool = False         # a BigTIFF
 
 
+def archive_state(export: Path) -> str:
+    """Is there an archive of this JPG_only JPEG? "there", "absent", or
+    "unclear" when Windows does not let it be looked at."""
+    path = jpg_archive_path(export)
+    there = is_there(path)
+    if there is not False:
+        return "there" if there else "unclear"
+    # a link whose disk is away answers "not found" too: absent only when no
+    # name on the way there is one that is listed and leads nowhere
+    top = export_base(export) / EXPORT_FOLDER
+    while path != top:
+        try:
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            path = path.parent
+            continue
+        except OSError:
+            return "unclear"
+        return "absent" if is_there(path) else "unclear"
+    return "absent"
+
+
+_ARCHIVE_REFUSALS = {
+    "there": ("archived", (f"already archived in {JPG_ARCHIVE_FOLDER}: tagging would "
+                           f"make the JPEG differ from what its JXL gives back")),
+    "unclear": ("archive_unclear", (f"cannot tell whether it is archived: "
+                                    f"{JPG_ARCHIVE_FOLDER} cannot be looked into")),
+}
+_WARNING = re.compile(r"ExifTool:(?:Copy\d+:)?Warning")
+
+
+def metadata_problem(entry) -> str:
+    """What exiftool could not read in a file (WHOLE_TAGS), or "". An XMP it
+    cannot parse reads as "no such tag" with only a warning: "[minor] Empty XMP"
+    is said of one that is full of something else. So any warning about the XMP
+    counts, and any other that is not marked minor in small letters."""
+    for k, v in entry.items():
+        if _WARNING.fullmatch(k) and ("xmp" in str(v).lower()
+                                      or not str(v).startswith("[minor] ")):
+            return _clean_text(v)[:100]
+    return ""
+
+
 def plan_item(it: Item, meta: dict, overridden: bool):
     """Fill it.action and what to write, from the export's current tags.
     it.profile (set by the caller) is the original's colour profile, or None
     when it was not read (RAW, or the original is unreadable)."""
     d = it.decision
+    rel = _as_list(meta.get("XMP-dc:Relation"))
+    # JSON turns a comment that looks like a number or a yes/no into one: 0, 0.0
+    # and false are somebody's text too, not "no comment"
+    cur_c = meta.get("IFD0:XPComment")
+    cur_c = "" if cur_c is None else str(cur_c)
     if d.kind is None:
-        it.action, it.reason = "review", d.review
+        it.action, it.code, it.reason = "review", d.code, d.review
+        has = [repr(cur_c)] if comment_kind(cur_c) else []
+        has += [t for t in rel if t.startswith(ORIGIN_PREFIX)]
+        if has:
+            _add_reason(it, f"it already carries {', '.join(has)}, which stays")
         return
     jpeg_export = is_jpg_only_export(it.path)
-    rel = _as_list(meta.get("XMP-dc:Relation"))
     # a JPEG is never given a token, so any token in one came from jxl-photo
     tokens_other = [t for t in rel if t.startswith(TOOLKIT_NAMESPACE)
                     and (jpeg_export or not t.startswith(ORIGIN_PREFIX))]
     if tokens_other:
-        it.action = "skip"
+        it.action, it.code = "skip", "mark"
         it.reason = (f"carries jxl-photo marker(s) {tokens_other[:2]}: "
                      f"not a Capture One export")
         return
@@ -1126,7 +1258,7 @@ def plan_item(it: Item, meta: dict, overridden: bool):
         bad = [t for t in have if t != want_full]
     if bad:
         if not overridden:
-            it.action = "refuse"
+            it.action, it.code = "refuse", "other_origin"
             it.reason = (f"already carries {bad[0]}, rules say {d.kind}: "
                          f"only an override replaces it")
             return
@@ -1134,12 +1266,11 @@ def plan_item(it: Item, meta: dict, overridden: bool):
     if want_full and want_full not in have:
         it.relation_add = want_full
     want_c = comment_for(d.kind, it.profile)
-    cur_c = str(meta.get("IFD0:XPComment", "") or "")
     if cur_c.strip() and cur_c != want_c:
         if comment_kind(cur_c) is None:
             # not exactly a comment of this script (a "Source: ..." the owner
             # wrote is someone else's text too): never replaced, override or not
-            it.action = "refuse"
+            it.action, it.code = "refuse", "comment"
             it.reason = f"XPComment already holds someone else's text: {cur_c[:60]!r}"
             return
         same_kind = comment_kind(cur_c) == d.kind
@@ -1151,18 +1282,21 @@ def plan_item(it: Item, meta: dict, overridden: bool):
             # the same source type with another profile is a fact read from
             # the original, rewritten freely; another source type is a rule
             # decision, replaced only by an override
-            it.action = "refuse"
+            it.action, it.code = "refuse", "other_origin"
             it.reason = (f"XPComment says {cur_c!r}, rules say {want_c!r}: "
                          f"only an override replaces it")
             return
     if cur_c != want_c:
         it.comment = want_c
+    unread = metadata_problem(meta)
     if it.comment is None and it.relation_add is None and not it.relation_remove:
         it.action, it.reason = "ok", "already tagged"
-    elif jpeg_export and jpg_archive_path(it.path).exists():
+    elif jpeg_export and (archive := archive_state(it.path)) != "absent":
         it.action = "refuse"
-        it.reason = (f"already archived in {JPG_ARCHIVE_FOLDER}: tagging would "
-                     f"make the JPEG differ from what its JXL gives back")
+        it.code, it.reason = _ARCHIVE_REFUSALS[archive]
+    elif unread:
+        it.action, it.code = "refuse", "xmp"
+        it.reason = f"its metadata cannot be read whole: {unread}"
     elif it.seen is not None and it.seen.is_link:
         it.action, it.code = "refuse", "link"
         it.reason = "it is a link: writing would put a file in the link's place"
@@ -1202,13 +1336,17 @@ def image_fingerprint(path: Path):
     h_img, h_icc = hashlib.sha256(), hashlib.sha256()
     with tifffile.TiffFile(str(path)) as tf, open(path, "rb") as fh:
         for page in tf.pages:
+            if 330 in page.tags:
+                raise OSError("it holds a picture below a page (a SubIFD), which this "
+                              "program does not check")
             for off, cnt in zip(page.dataoffsets, page.databytecounts):
                 fh.seek(off)
                 left = cnt
                 while left:
                     b = fh.read(min(left, 1 << 22))
                     if not b:
-                        raise OSError(f"short read at {off}")
+                        raise OSError(f"cut: the image data that begins at byte "
+                                      f"{off} is not all there")
                     h_img.update(b)
                     left -= len(b)
             icc = page.tags.get(34675)
@@ -1239,13 +1377,27 @@ def jpeg_fingerprint(path: Path):
             return h_all.hexdigest(), h_icc.hexdigest()
         end = i + 2 + int.from_bytes(d[i + 2:i + 4], "big")
         if end > len(d):
-            raise OSError(f"truncated JPEG segment at byte {i}")
+            raise OSError(f"cut: the JPEG segment at byte {i} is not all there")
         seg = d[i:end]
         if not (marker == 0xE1 and seg[4:10] == b"Exif\0\0"):
             h_all.update(seg)
         if marker == 0xE2 and seg[4:16] == b"ICC_PROFILE\0":
             h_icc.update(seg)
         i = end
+
+
+def xmp_packets(path: Path):
+    """The XMP of every page of a TIFF as stored (tag 700). exiftool may write a
+    packet anew that it cannot parse, and no tag it reads would show it."""
+    import tifffile
+    out = []
+    with tifffile.TiffFile(str(path)) as tf, open(path, "rb") as fh:
+        for page in tf.pages:
+            t = page.tags.get(700)
+            if t is not None:
+                fh.seek(t.valueoffset)
+            out.append(fh.read(t.valuebytecount) if t is not None else None)
+    return out
 
 
 def all_tags(path: Path):
@@ -1262,9 +1414,12 @@ def all_tags(path: Path):
 
 
 def tag_differences(before: dict, after: dict, allowed):
-    keys = set(before) | set(after)
-    return sorted(k for k in keys
-                  if k not in allowed and before.get(k) != after.get(k))
+    def same(k):
+        # exiftool drops an empty XMP list it meets: nothing was in it
+        return before.get(k) == after.get(k) or (
+            k.startswith("XMP-") and before.get(k) == "" and k not in after)
+    return sorted(k for k in {*before, *after}
+                  if k not in allowed and not PAGE_OFFSETS.fullmatch(k) and not same(k))
 
 
 def check_same(it: Item):
@@ -1290,6 +1445,12 @@ def check_beside(it: Item):
     if now is None or now != it.beside:
         raise Stop("originals_changed", "the originals changed while this run was "
                                         "going: nothing was written, run again")
+
+
+def check_archive(it: Item):
+    """Stop when a JPG_only JPEG was archived while the run was going."""
+    if is_jpg_only_export(it.path) and (archive := archive_state(it.path)) != "absent":
+        raise Stop(*_ARCHIVE_REFUSALS[archive])
 
 
 def replace_patiently(tmp, dst, check=lambda: None):
@@ -1346,8 +1507,11 @@ def _write_item(it: Item):
     try:
         check_same(it)
         check_beside(it)
+        check_archive(it)
         fp0 = fingerprint(src)
         tags0 = all_tags(src)
+        is_tiff = fingerprint is image_fingerprint
+        xmp0 = xmp_packets(src) if is_tiff else None
         # exiftool reads %d %f %e %c in the name given to -o as format codes, and
         # %% is no escape; %%c is one: it gives a % and no copy number
         args = ["-o", str(tmp).replace("%", "%%c")]
@@ -1363,6 +1527,10 @@ def _write_item(it: Item):
             raise OSError(f"exiftool failed: {(se or so).strip()[:300]}")
         if fingerprint(tmp) != fp0:
             raise OSError("image data or ICC profile changed in the rewrite")
+        if is_tiff:                       # a JPEG's XMP is in its fingerprint
+            first = 1 if it.relation_add or it.relation_remove else 0    # page 0's is written
+            if xmp_packets(tmp)[first:] != xmp0[first:]:
+                raise OSError("the XMP changed in the rewrite, and nothing was written into it")
         tags1 = all_tags(tmp)
         allowed = REWRITE_VOLATILE | {"XMP-dc:Relation", "IFD0:XPComment"}
         if fingerprint is jpeg_fingerprint:
@@ -1382,11 +1550,12 @@ def _write_item(it: Item):
         if rel1 != want_rel:
             raise OSError(f"dc:Relation reads back {rel1}, expected {want_rel}")
         want_c = it.comment if it.comment is not None else tags0.get("IFD0:XPComment")
-        if (tags1.get("IFD0:XPComment") or None) != (want_c or None):
+        if tags1.get("IFD0:XPComment") != want_c:
             raise OSError(f"XPComment reads back {tags1.get('IFD0:XPComment')!r}")
         with open(tmp, "r+b") as fh:
             os.fsync(fh.fileno())         # on the disk before it is the only copy
         check_beside(it)
+        check_archive(it)
         _take_place(tmp, it)
         it.action = "written"             # a planning note stays in the report
     except Stop as e:
@@ -1464,18 +1633,18 @@ def _unreadable_export(path: Path, entry):
 
 
 def _jpegs_with_signal(items, overrides):
-    """{key(export path): bool} for the exports whose RAW signal needs a second
-    opinion: NEF+JPEG pairs where the export carries the signal, there is no
-    override and no label says Blue (a Blue label decides without it). True
-    when a JPEG beside it carries the signal too. A JPEG exiftool cannot read
-    counts as not carrying it."""
+    """{key(export path): True / False / None} for the exports whose RAW signal
+    needs a second opinion: one that carries it, with a JPEG beside it (alone,
+    or in a NEF+JPEG pair), no override and no Blue label (which decides
+    without it). True when a JPEG beside it carries the signal too, None when
+    none does but one could not be read whole: that is no "it does not"."""
     suspects, jpegs = {}, {}
-    for it, m, exts, tpath in items:
+    for it, m, exts, _ in items:
         if m is None or find_override(it.path, overrides) is not None:
             continue
         raw = [e for e in exts if e in RAW_EXTS]
         jpg = sorted(e for e in exts if e in JPEG_EXTS)
-        if (raw and jpg and not any(e in TIFF_EXTS for e in exts)
+        if (jpg and not any(e in TIFF_EXTS for e in exts)
                 and all(e in SIGNAL_RAW_EXTS for e in raw)
                 and has_signal(m) and it.label != LABEL_RAW):
             files = [export_base(it.path) / exts[e] for e in jpg]
@@ -1483,10 +1652,31 @@ def _jpegs_with_signal(items, overrides):
             jpegs.update({_key(f): f for f in files})
     if not jpegs:
         return {}
-    got = read_tags(list(jpegs.values()), SIGNAL_TAGS, extra=["-fast2"],
+    got = read_tags(list(jpegs.values()), [*SIGNAL_TAGS, *WHOLE_TAGS],
+                    extra=WHOLE_ARGS,
                     progress=Progress("reading JPEGs beside a RAW signal"))
-    return {k: any(has_signal(got.get(j, {})) for j in js)
-            for k, js in suspects.items()}
+
+    def carries(j):
+        e = got.get(j)
+        if e is not None and has_signal(e):
+            return True
+        if (e is None or e.get("ExifTool:Error") or metadata_problem(e)
+                or str(e.get("File:FileType", "")).upper() not in JPEG_FILETYPES):
+            return None
+        return False
+    out = {}
+    for k, js in suspects.items():
+        answers = {carries(j) for j in js}
+        out[k] = True if True in answers else None if None in answers else False
+    return out
+
+
+def _opens(path) -> bool:
+    try:
+        _open_and_close(path)
+        return True
+    except OSError:
+        return False
 
 
 def build_items(exports, overrides, trio_blue_raw=TRIO_BLUE_IS_RAW):
@@ -1507,9 +1697,8 @@ def build_items(exports, overrides, trio_blue_raw=TRIO_BLUE_IS_RAW):
               f"(a junction): counted once")
     p = Progress("reading exports")
     meta = read_tags(exports, ["-XMP-xmp:Label", *SIGNAL_TAGS, "-XMP-dc:Relation",
-                               "-IFD0:XPComment", "-IFD0:Model",
-                               "-File:FileType", "-ExifTool:Error"],
-                     extra=["-fast2"], progress=p)
+                               "-IFD0:XPComment", "-IFD0:Model", *WHOLE_TAGS],
+                     extra=WHOLE_ARGS, progress=p)
     items, origs = [], {}
     for x in exports:
         it = Item(x, seen=looks.get(x))
@@ -1573,6 +1762,10 @@ def build_items(exports, overrides, trio_blue_raw=TRIO_BLUE_IS_RAW):
         if src is not None:
             it.profile = profile_label(orig_meta.get(_key(src)))
         plan_item(it, m, ov is not None)
+        if it.action == "write" and src is not None and not _opens(src):
+            it.action, it.code = "error", "original_open"
+            it.reason = (f"the original is open in another program, so its colour profile "
+                         f"cannot be read: run again ({src.name})")
         if src is not None and it.profile is None and it.action in ("write", "ok"):
             final = (it.comment if it.comment is not None
                      else str(m.get("IFD0:XPComment", "") or ""))
@@ -1721,7 +1914,7 @@ def _write_report_somewhere(items, report: Path, stamp: str):
         return None
 
 
-def _finish(items, overrides, report, apply, stamp):
+def _finish(items, report, apply, stamp):
     """The summary and the report, whatever happened to the run. The summary
     comes first: it is on the screen (or in the log) even when the report
     cannot be written."""
@@ -1737,9 +1930,6 @@ def _finish(items, overrides, report, apply, stamp):
         print("\nColour profile of the originals (origin, profile): count")
         for (kind, prof), n in sorted(pc.items()):
             print(f"  {kind:<7} {prof}  {n}")
-    for ov in overrides:
-        if not ov.used:
-            print(f"  WARNING: override line {ov.line} matched nothing: {ov.path}")
     rewrites = sum(1 for it in items if it.rewrite and it.action in ("write", "written"))
     if rewrites:
         print(f"\n{rewrites} of the writes change tags an earlier run wrote "
@@ -1772,11 +1962,11 @@ def _main(a):
             raise UsageError("--apply needs the Python package tifffile "
                              "(pip install tifffile)") from None
     for r in a.roots:
-        if not Path(r).exists():
+        if not os.path.exists(r):
             raise UsageError(f"not found: {r}")
     # a file named by hand that is not there is a typo, not "no overrides"
     # (the rules would then decide what the file existed to correct)
-    if a.overrides and not Path(a.overrides).is_file():
+    if a.overrides and not os.path.isfile(a.overrides):
         raise UsageError(f"--overrides: no such file: {a.overrides}")
     # absolute, so that the _EXPORT segment and the overrides' paths are seen
     # (abspath, not resolve(): resolve() follows junctions and turns a mapped
@@ -1785,6 +1975,7 @@ def _main(a):
     ov_path = Path(a.overrides) if a.overrides else \
         Path(__file__).resolve().parent / OVERRIDES_FILE
     overrides = load_overrides(ov_path)
+    check_overrides(overrides, ov_path)
     ver = exiftool_version()
     lock = acquire_run_lock() if a.apply else None
     try:
@@ -1814,11 +2005,18 @@ def _run(a, roots, ov_path, overrides, ver):
           f"{' | trio Blue = RAW' if a.trio_blue_raw else ''}"
           f"{f' | max rewrites {limit}' if limit is not None else ''}")
     print("  finding exports ...", flush=True)
-    temps = []
-    exports = find_exports(roots, temps)
+    temps, problems = [], []
+    exports = find_exports(roots, temps, problems)
     _tell_temps(remove_temps(temps) if a.apply else temps, a.apply)
     print(f"  {len(exports)} export(s) below {EXPORT_FOLDER}")
     items = build_items(exports, overrides, trio_blue_raw=a.trio_blue_raw)
+    for folder, why in dict(problems).items():
+        items.append(Item(Path(folder), action="error", code="folder",
+                          reason=f"this folder could not be looked into: {why}"))
+    # before anything is written: such a line may be meant for one of the writes
+    for ov in overrides:
+        if not ov.used:
+            print(f"  WARNING: override line {ov.line} matched nothing: {ov.path}")
 
     rewrites = sum(1 for it in items if it.action == "write" and it.rewrite)
     held = limit is not None and rewrites > limit
@@ -1831,7 +2029,7 @@ def _run(a, roots, ov_path, overrides, ver):
         elif a.apply:
             _write_all(items, a.workers, stamp)
     finally:
-        _finish(items, overrides, report, a.apply, stamp)
+        _finish(items, report, a.apply, stamp)
     if held:
         msg = (f"{rewrites} planned write(s) change tags an earlier run wrote, "
                f"more than --max-rewrites {limit}")

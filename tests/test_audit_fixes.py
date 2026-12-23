@@ -396,7 +396,9 @@ def test_a_signal_the_jpeg_beside_also_carries_is_no_proof(tmp_path, hostile):
                                       "Source: JPEG, Adobe RGB (1998)")
     assert tags(cases["C_blue"]) == ([], "Source: RAW")
     assert tags(cases["D_plain_jpeg"]) == ([], "Source: RAW")        # as before
-    assert tags(cases["E_unreadable"]) == ([], "Source: RAW")        # counts as no signal
+    # (v0.9.0) "could not be read" is not "does not carry it"
+    assert tags(cases["E_unreadable"]) == ([], None)
+    assert "could not be read" in rows[cases["E_unreadable"].name]["reason"]
 
 
 # ------------------------------------------ A13: the JPG_only review line

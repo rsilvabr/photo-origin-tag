@@ -642,7 +642,8 @@ def _walk(root: Path, problems=None):
     """(folder, sorted file names) for every folder below root, in a stable
     order, never entering SKIP_DIRS. What Windows refuses to list, and a folder
     whose name ends in a dot or a space (Windows opens the one without it), is
-    not entered and is added to the list `problems` as (folder, why)."""
+    not entered and is added to the list `problems` as (folder, why, whether
+    Windows refused it by its rights: a disk that is away or fails is not that)."""
     skip = {s.casefold() for s in SKIP_DIRS}
     if problems is None:
         problems = []
@@ -650,7 +651,8 @@ def _walk(root: Path, problems=None):
     def refused(e):
         if getattr(e, "winerror", None) == 1921:  # a junction to a folder above it,
             return                                # 63 times round: all found already
-        problems.append((e.filename or str(root), e.strerror or str(e)))
+        problems.append((e.filename or str(root), e.strerror or str(e),
+                         getattr(e, "winerror", None) == 5))
     for dp, dns, fns in os.walk(root, onerror=refused):
         enter = []
         for d in sorted(dns):
@@ -659,7 +661,7 @@ def _walk(root: Path, problems=None):
             if d[-1] in ". ":
                 why = ("its name ends in a dot or a space, and Windows would open "
                        "the folder without it")
-                problems.append((os.path.join(dp, d), why))
+                problems.append((os.path.join(dp, d), why, False))
                 continue
             enter.append(d)
         dns[:] = enter
@@ -2216,11 +2218,12 @@ def _run(a, out: Outcome, roots, rows, ov_path, overrides, ver) -> int:
     if rows is not None:
         narrow_to_plan(items, rows)
     items += strangers
-    for folder, why in dict(problems).items():
+    for folder, (why, by_right) in {p[0]: p[1:] for p in problems}.items():
         # an export may be missing from this run: an error. Not so a folder that
-        # Windows keeps to itself, or every run over a whole drive would end so
-        exports_there = (_below_export(Path(folder) / "_") is not None
-                         or _key(folder) in map(_key, roots) or folder[-1] in ". "
+        # Windows keeps to itself, or every run over a whole drive would end so;
+        # but a listing that failed for another reason may work the next minute
+        exports_there = (not by_right or _below_export(Path(folder) / "_") is not None
+                         or _key(folder) in map(_key, roots)
                          or is_there(os.path.join(folder, EXPORT_FOLDER)) is not False)
         why = f"this folder could not be looked into: {why}"
         items.append(Item(Path(folder), action="error" if exports_there else "skip",

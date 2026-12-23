@@ -296,6 +296,40 @@ def test_a_refused_folder_without_exports_is_a_warning(base, tmp_path, capsys):
     assert "WARNING: this folder could not be looked into" in out and str(shut) in out
 
 
+@pytest.mark.parametrize("code", [59, 21, 1117, 23], ids=["network", "not ready", "I/O", "CRC"])
+def test_a_folder_that_fails_for_a_moment_is_an_error(base, tmp_path, monkeypatch, code):
+    """[dev2 fails] exit 0, and nobody heard of the exports two levels below."""
+    root, year = base, base / "2025"
+    make_jpeg(year / "0412_Park" / "a.JPG")
+    p = export_of(year / "0412_Park", "a")
+    real_scandir = os.scandir
+
+    def fails_once(path="."):
+        if os.path.normcase(os.fspath(path)) == os.path.normcase(year):
+            monkeypatch.setattr(os, "scandir", real_scandir)
+            raise OSError(22, "it failed", str(year), code)
+        return real_scandir(path)
+    monkeypatch.setattr(os, "scandir", fails_once)
+    rc, doc = go(tmp_path, root, "--apply")
+    assert rc == 1 and [(r["path"], r["action"], r["code"]) for r in doc["items"]] == \
+        [(str(year), "error", "folder")]
+    assert tags(p) == ([], None)
+
+
+def test_a_shoot_on_a_disk_that_is_away_is_an_error(base, tmp_path):
+    """[dev2 fails] the folder is a junction, and what it points to is not there."""
+    make_jpeg(base / "a.JPG")
+    p = export_of(base, "a")
+    away = tmp_path / "away"
+    away.mkdir()
+    junction(base / "0412_Park", away)
+    away.rmdir()
+    rc, doc = go(tmp_path, base, "--apply")
+    assert rc == 1 and tags(p) == TAGGED
+    assert [(r["path"], r["action"], r["code"]) for r in doc["items"]][1:] == \
+        [(str(base / "0412_Park"), "error", "folder")]
+
+
 @pytest.mark.parametrize("where", ["_EXPORT/TIFF16", "_EXPORT", ".", "camera"])
 def test_a_refused_folder_that_may_hold_exports_is_an_error(base, tmp_path, where):
     root = base

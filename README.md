@@ -189,7 +189,7 @@ The summary now says `written` instead of `write`. Run it on as many roots as yo
 | `ok` | already carries these tags; nothing to do |
 | `review` | the rules cannot decide; left alone (`reason` says why, and names a tag the export already has) |
 | `refuse` | the tool will not write into it (below) |
-| `skip` | it carries jxl-photo markers: a decoded master, not an export; or a folder that Windows refuses to list and that has no `_EXPORT` in it |
+| `skip` | it carries jxl-photo markers: a decoded master, not an export; or a folder that your account may not look into and that has no `_EXPORT` in it |
 | `error` | it could not be read, it changed meanwhile, or the write or its check failed; the file stayed as it was. A folder that could not be looked into, and may hold exports, has a row of its own |
 
 What the simulation shows is what `--apply` does. A few things only the write can see, and they end as `error`: a file that is cut, a picture stored below a page (a SubIFD), a file that is open in another program, a folder the tool may not write into.
@@ -286,7 +286,7 @@ Changing a profile's wording (`PROFILE_EXIF_SRGB`, `PROFILE_EXIF_ADOBE`, `PROFIL
 
 | Code | Meaning |
 |---|---|
-| 0 | no file errored (also a simulation, even with files in review or refused). Read the output too: an override line that matched nothing, or another folder that Windows refuses to list, is only a warning |
+| 0 | no file errored (also a simulation, even with files in review or refused). Read the output too: an override line that matched nothing, or another folder that your account may not look into, is only a warning (a disk that fails or is away is exit 1) |
 | 1 | some file errored and stayed as it was, or a folder that may hold exports could not be looked into: a ROOT, an `_EXPORT` or a folder in it, a folder with an `_EXPORT` in it (the report says which); or the `--json` file could not be written |
 | 2 | nothing ran: a root that does not exist, an invalid or missing `--overrides` file or a line in it that points nowhere, a `--plan` that is not a simulation's, a bad `--workers` or `--max-rewrites`, `tifffile` missing for `--apply`, ExifTool missing or not answering, another `--apply` running |
 | 3 | the run was aborted (Ctrl+C or an unexpected error); the report is still written, and the files not reached stay `write`, reason `not attempted` |

@@ -250,7 +250,7 @@ The round after jxl-photo's I/O round of 14/11. Report
   only; reading their data ahead was not tried for the planning.
 
 ## State (23/12/2026)
-- v0.9.0 (R1): 601 tests, Python 3.12 to 3.15; new ones in `tests/test_r1_*.py`
+- v0.9.0 (R1): 611 tests, Python 3.12 to 3.15; new ones in `tests/test_r1_*.py`
   (helpers in `tests/r1_help.py`). Copies of 26 real exports and 2 real JPEGs: the
   same bytes and rows as v0.8.0. Not released: local tags `v0.9.0-dev1`, `-dev2`
   (after the check: `AI_tools/261223_R1_checker_report.md`). The owner's copy is

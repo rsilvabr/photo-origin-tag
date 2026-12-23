@@ -20,9 +20,8 @@ import photo_origin_tag as pot  # noqa: E402
 HAVE_EXIFTOOL = shutil.which("exiftool") is not None
 real = pytest.mark.skipif(not HAVE_EXIFTOOL, reason="needs exiftool")
 HOSTILE = "写真フォルダ_テスト [FINAL] 5% off"
-# The same without the %: a path with a % goes through the copy-then-edit-in-
-# place route of write_item, one without it through exiftool's -o (the route of
-# every real file). The fixtures run both.
+# The same without the %, as every real file is: exiftool reads a % in the name
+# given to -o as a code, so write_item spells it otherwise. The fixtures run both.
 HOSTILE_NO_PERCENT = "写真フォルダ_テスト [FINAL] 5 off"
 
 

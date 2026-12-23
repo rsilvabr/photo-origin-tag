@@ -18,22 +18,24 @@ Once it has an archive in _EXPORT\\JXL_jpeg it is refused, because tagging it
 would make the JPEG differ from what that archive gives back.
 
 The default run is a simulation; --apply writes. A file is only rewritten
-through a temporary copy next to it (written by exiftool, or copied by Python
-and edited in place when the path has a %), which is checked (image bytes, ICC
-profile, every other tag unchanged) before it replaces the original. Nothing
-is ever guessed: an export the rules cannot decide is left alone and listed
-for review; overrides.csv settles it.
+through a temporary copy next to it, written by exiftool and checked (image
+bytes, ICC profile, every other tag unchanged) before it replaces the original,
+and only while the export and its originals are what they were before the run
+first read them. Nothing is ever guessed: an export the rules cannot decide is
+left alone and listed for review; overrides.csv settles it.
 """
 
 import argparse
 import atexit
+import contextlib
 import csv
 import datetime as _dt
 import hashlib
 import json
 import os
 import re
-import shutil
+import secrets
+import stat
 import subprocess
 import sys
 import threading
@@ -41,6 +43,7 @@ import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 # ============================================================================
 # SETTINGS (edit here)
@@ -72,6 +75,7 @@ TIFF_FILETYPES = ("TIFF", "BTF")
 JPEG_FILETYPES = ("JPEG",)
 JPEG_EXTS = (".jpg", ".jpeg")
 TIFF_EXTS = (".tif", ".tiff")
+ORIGINAL_EXTS = (*RAW_EXTS, *JPEG_EXTS, *TIFF_EXTS)
 LABEL_RAW = "Blue"                   # C1 colour label: exported from a RAW
 LABEL_NOT_RAW = "Green"              # C1 colour label: exported from JPEG/TIFF
 # A RAW + JPEG + TIFF trio beside the export with a Blue label counts as RAW
@@ -138,10 +142,16 @@ MAX_REWRITES = None
 # it only says who held it last.
 LOCK_FILE = "photo_origin_tag.lock"
 LOCK_BYTE = 1 << 20                  # the byte locked, past the text (a locked byte cannot be read)
-TEMP_MARK = "~origin-tag-tmp"        # temporary files carry this in the name
-# exiftool's own temporary, when it edits a file in place (a path with a %, see
-# write_item): <name><suffix> next to the file, renamed over it when done.
+# The temporary copy is <the export's whole name><TEMP_MARK>-<6 hex>x<pid>.tmp,
+# next to it: no program takes a .tmp for a photo. Up to v0.8.0 it was
+# <stem><TEMP_MARK>-<pid><ext>, which is one more photo to a sync, and with a %
+# in the path exiftool's own <that><EXIFTOOL_INPLACE_SUFFIX> beside it: only the
+# clean-up still knows those two.
+TEMP_MARK = "~origin-tag-tmp"
 EXIFTOOL_INPLACE_SUFFIX = "_exiftool_tmp"
+# A finished copy that cannot take the export's place (a viewer has it open)
+# tries again after these pauses, in seconds: 1.5 s in all.
+REPLACE_PAUSES = (0, 0.05, 0.1, 0.2, 0.4, 0.75)
 # Tags exiftool may change when it rewrites a TIFF, besides the two we write.
 # Anything else differing between the original and the rewritten copy is an
 # error and the copy is discarded.
@@ -181,6 +191,93 @@ def log_dir() -> Path:
 def _key(p) -> str:
     """Case-insensitive, separator-normalised key for a Windows path."""
     return os.path.normcase(os.path.normpath(str(p)))
+
+
+# ---------------------------------------------------------------------------
+# What a file was, and whether it still is
+# ---------------------------------------------------------------------------
+class Look(NamedTuple):
+    """What a file is right now. None: this disk (a share) does not say."""
+    size: int
+    written: int              # ns
+    file_id: tuple            # (volume, id): a save by rename changes it
+    changed: int              # NTFS's change time: it shows a rewrite in place
+                              # whose date was put back, and nobody sets it
+    links: int = 1            # names on the disk; more than 1 = hard links
+    read_only: bool = False
+    is_link: bool = False     # a symbolic link
+
+    def text(self) -> str:
+        """For --json: text, because JavaScript rounds numbers this large."""
+        fid = "-".join(map(str, self.file_id)) if self.file_id else "-"
+        return f"{self.size} {self.written} {fid} {self.changed or '-'}"
+
+
+def _long_path(p) -> str:
+    p = os.path.abspath(p)
+    if p.startswith("\\\\?\\"):
+        return p
+    return "\\\\?\\UNC\\" + p[2:] if p.startswith("\\\\") else "\\\\?\\" + p
+
+
+_kernel32 = None
+
+
+def _change_time(path):
+    """NTFS's change time, None when it cannot be asked. Python's st_ctime is
+    the creation date on Windows. The file is opened for its attributes only:
+    that is refused by no other program and reads no data."""
+    global _kernel32
+    if os.name != "nt":
+        return os.stat(path).st_ctime_ns
+    import ctypes
+    from ctypes import wintypes as w
+    if _kernel32 is None:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateFileW.restype = w.HANDLE
+        k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p,
+                                  w.DWORD, w.DWORD, w.HANDLE]
+        k.GetFileInformationByHandleEx.argtypes = [w.HANDLE, ctypes.c_int,
+                                                   ctypes.c_void_p, w.DWORD]
+        k.CloseHandle.argtypes = [w.HANDLE]
+        _kernel32 = k
+    # FILE_READ_ATTRIBUTES, share everything, OPEN_EXISTING
+    h = _kernel32.CreateFileW(_long_path(path), 0x80, 7, None, 3, 0, None)
+    if h is None or h == w.HANDLE(-1).value:
+        return None
+    try:
+        info = (ctypes.c_int64 * 5)()    # FILE_BASIC_INFO: created, accessed,
+        ok = _kernel32.GetFileInformationByHandleEx(h, 0, info, 40)
+        return (info[3] or None) if ok else None      # written, CHANGED, attributes
+    finally:
+        _kernel32.CloseHandle(h)
+
+
+def look(path) -> Look:
+    """What the file at `path` is now; OSError when it cannot be looked at."""
+    is_link = os.path.islink(path)
+    st = os.stat(path)
+    attributes = getattr(st, "st_file_attributes", None)
+    read_only = (bool(attributes & stat.FILE_ATTRIBUTE_READONLY)
+                 if attributes is not None else not st.st_mode & stat.S_IWUSR)
+    return Look(st.st_size, st.st_mtime_ns,
+                (st.st_dev, st.st_ino) if st.st_ino else None,
+                _change_time(path), st.st_nlink or 1, read_only, is_link)
+
+
+def same_file(before: Look, now: Look) -> bool:
+    """The file is what it was. A number the first look did not get is not
+    compared; one that was there and is not now is a difference."""
+    return all(b is None or b == n for b, n in zip(before[:4], now[:4]))
+
+
+class Stop(Exception):
+    """This export is not written, and why: a fixed word (Item.code) and the
+    sentence for the report."""
+
+    def __init__(self, code, why):
+        super().__init__(why)
+        self.code = code
 
 
 # ---------------------------------------------------------------------------
@@ -540,29 +637,54 @@ def _walk(root: Path):
         yield Path(dp), sorted(fns)
 
 
-def clean_stale_temps(roots):
-    """Delete the temporary copies a killed run left behind. Only files named
-    <stem><TEMP_MARK>-<pid><ext>[EXIFTOOL_INPLACE_SUFFIX] whose original
-    <stem><ext> still exists are removed (the original is never at risk: it
-    is replaced atomically)."""
-    pat = re.compile(r"^(?P<stem>.*)" + re.escape(TEMP_MARK)
-                     + r"-\d+(?P<ext>\.[^.]+?)(?:" + re.escape(EXIFTOOL_INPLACE_SUFFIX)
-                     + r")?$")
-    removed = []
-    for root in roots:
-        root = Path(root)
-        if root.is_file():
-            continue
-        for folder, names in _walk(root):
-            for fn in names:
-                m = pat.match(fn) if TEMP_MARK in fn else None
-                if m and (folder / (m["stem"] + m["ext"])).exists():
-                    try:
-                        (folder / fn).unlink()
-                        removed.append(folder / fn)
-                    except OSError:
-                        pass
-    return removed
+_TEMP_NAME = re.compile(r"(?P<name>.+)" + re.escape(TEMP_MARK) + r"-[0-9a-f]{6}x\d+\.tmp")
+_OLD_TEMP_NAME = re.compile(r"(?P<stem>.+)" + re.escape(TEMP_MARK) + r"-\d+(?P<ext>\.[^.]+?)"
+                            r"(?:" + re.escape(EXIFTOOL_INPLACE_SUFFIX) + r")?")
+
+
+def temp_owner(fn: str, below):
+    """The name of the export that the temporary file fn was a copy of, or None
+    when fn, whole, is not a name this program gives (`below` as in
+    _is_export_name). A photo can carry the mark too: a name that is only
+    almost right stays."""
+    if TEMP_MARK not in fn:
+        return None
+    m = _TEMP_NAME.fullmatch(fn)
+    if m:
+        owner = m["name"]
+    else:
+        m = _OLD_TEMP_NAME.fullmatch(fn)
+        owner = m["stem"] + m["ext"] if m else ""
+    return owner if _is_export_name(owner, below) else None
+
+
+def _find_temps(folder: Path, names, below):
+    """The temporary copies in `folder` that a killed run left: regular files,
+    each beside the export it was made from."""
+    out = []
+    for fn in names:
+        owner = temp_owner(fn, below)
+        try:
+            if owner and stat.S_ISREG(os.lstat(folder / fn).st_mode) \
+                    and stat.S_ISREG(os.stat(folder / owner).st_mode):
+                out.append(folder / fn)
+        except OSError:
+            pass                                  # cannot be looked at: it stays
+    return out
+
+
+def remove_temps(temps):
+    """Delete the temporary copies a killed run left (_find_temps); returns the
+    ones that could not be. None is the only copy of anything: an export leaves
+    its name only by the rename that puts the finished copy there."""
+    left = []
+    for t in temps:
+        try:
+            os.unlink(t)
+            print(f"  removed a temporary file left by an interrupted run: {t}")
+        except OSError:
+            left.append(t)
+    return left
 
 
 def _is_export_name(fn: str, below) -> bool:
@@ -575,9 +697,10 @@ def _is_export_name(fn: str, below) -> bool:
                                   and below[0].casefold() == JPG_ONLY_FOLDER.casefold())
 
 
-def find_exports(roots):
+def find_exports(roots, temps=None):
     """Every export below the roots. A whole drive is millions of files: the
-    names are filtered before any Path is made."""
+    names are filtered before any Path is made. The temporary copies a killed
+    run left are added to the list `temps`."""
     found, seen = [], set()
 
     def add(p):
@@ -597,26 +720,68 @@ def find_exports(roots):
             for fn in names:
                 if _is_export_name(fn, below):
                     add(folder / fn)
+            if temps is not None:
+                temps.extend(_find_temps(folder, names, below))
     return found
+
+
+def drop_repeats(exports, looks):
+    """`exports` without the ones that are one file found again on another path
+    (a junction, a circle of them): the first name stays. Hard links are two
+    names on purpose, and links are not files: both stay. The volume number
+    alone does not tell two disks apart (a cloned one carries the same), so the
+    path Windows gives for both has to be the same as well."""
+    first, out = {}, []
+    for x in exports:
+        lk = looks.get(x)
+        if lk is not None and lk.file_id and lk.links == 1 and not lk.is_link:
+            other = first.setdefault(lk.file_id, x)
+            if other is not x and _key(os.path.realpath(other)) == _key(os.path.realpath(x)):
+                continue
+        out.append(x)
+    return out
 
 
 _sib_cache = {}
 
 
+def list_originals(base: Path):
+    """{stem.lower(): {ext.lower(): (file name, size, date in ns)}} of the files
+    directly in base, from one listing of the folder. OSError when it cannot be
+    listed, or not to its end: half a list decides nothing."""
+    d = {}
+    with os.scandir(base) as entries:
+        for e in entries:
+            if e.is_file():
+                st, ext = os.path.splitext(e.name)
+                s = e.stat()
+                d.setdefault(st.lower(), {})[ext.lower()] = (e.name, s.st_size, s.st_mtime_ns)
+    return d
+
+
 def siblings(base: Path):
-    """{stem.lower(): {ext.lower(): filename}} of the files directly in base."""
+    """list_originals(base), listed once a run; None when it cannot be."""
     k = _key(base)
     if k not in _sib_cache:
-        d = {}
         try:
-            for e in os.scandir(base):
-                if e.is_file():
-                    st, ext = os.path.splitext(e.name)
-                    d.setdefault(st.lower(), {})[ext.lower()] = e.name
+            _sib_cache[k] = list_originals(base)
         except OSError:
-            pass
-        _sib_cache[k] = d
+            _sib_cache[k] = None
     return _sib_cache[k]
+
+
+def originals_of(export: Path, sibs: dict):
+    """({ext: file name}, beside) of the files beside `export` that carry the
+    longest name its own begins with. `beside` is what the decision rests on:
+    (name, size, date) of each one that is an original."""
+    group = sibs.get(match_original(export.stem, sibs), {})
+    return ({e: g[0] for e, g in group.items()},
+            tuple(sorted(g for e, g in group.items() if e in ORIGINAL_EXTS)))
+
+
+def beside_text(beside) -> str:
+    """For --json: "name/size/date|..." (no file name holds a / or a |)."""
+    return "|".join("/".join(map(str, g)) for g in beside)
 
 
 def match_original(export_stem: str, sibs: dict):
@@ -924,6 +1089,13 @@ class Item:
     comment: str = None       # XPComment to write
     profile: str = None       # the original's colour profile, None = not read
     rewrite: bool = False     # the write changes tags an earlier run wrote (--max-rewrites)
+    code: str = ""            # one fixed word for the reason (CODES)
+    seen: Look = None         # the export before this run first read it
+    beside: tuple = None      # its originals before this run read them
+    twins: list = field(default_factory=list)      # other exports that are the same
+                                                   # file (hard links), and the lock
+    lock: object = None                            # that writes them one by one
+    big: bool = False         # a BigTIFF
 
 
 def plan_item(it: Item, meta: dict, overridden: bool):
@@ -991,6 +1163,15 @@ def plan_item(it: Item, meta: dict, overridden: bool):
         it.action = "refuse"
         it.reason = (f"already archived in {JPG_ARCHIVE_FOLDER}: tagging would "
                      f"make the JPEG differ from what its JXL gives back")
+    elif it.seen is not None and it.seen.is_link:
+        it.action, it.code = "refuse", "link"
+        it.reason = "it is a link: writing would put a file in the link's place"
+    elif it.seen is not None and it.seen.read_only:
+        it.action, it.code = "refuse", "read_only"
+        it.reason = "it is read-only"
+    elif it.big:
+        it.action, it.code = "refuse", "bigtiff"
+        it.reason = "ExifTool cannot write a BigTIFF"
     else:
         it.action = "write"
         # what an earlier run wrote and this write changes (--max-rewrites)
@@ -1002,6 +1183,13 @@ def plan_item(it: Item, meta: dict, overridden: bool):
         if changed:
             it.rewrite = True
             it.reason = "; ".join(changed)
+        if it.seen is not None and it.seen.links > 1:
+            _add_reason(it, "it has another name on the disk (a hard link), "
+                            "which keeps the old file")
+
+
+def _add_reason(it: Item, why: str):
+    it.reason = f"{it.reason}; {why}" if it.reason else why
 
 
 # ---------------------------------------------------------------------------
@@ -1079,36 +1267,99 @@ def tag_differences(before: dict, after: dict, allowed):
                   if k not in allowed and before.get(k) != after.get(k))
 
 
+def check_same(it: Item):
+    """Stop unless the export is still the file this run read when it planned."""
+    try:
+        now = look(it.path)
+    except FileNotFoundError:
+        raise Stop("gone", "the export is gone") from None
+    except OSError as e:
+        raise Stop("changed", f"the export cannot be looked at any more ({e}): "
+                              f"run again") from None
+    if it.seen is None or not same_file(it.seen, now):
+        raise Stop("changed", "the export changed while this run was going: "
+                              "it was left as it is now, run again")
+
+
+def check_beside(it: Item):
+    """Stop unless its originals are still the ones the decision rests on."""
+    try:
+        now = originals_of(it.path, list_originals(export_base(it.path)))[1]
+    except OSError:
+        now = None
+    if now is None or now != it.beside:
+        raise Stop("originals_changed", "the originals changed while this run was "
+                                        "going: nothing was written, run again")
+
+
+def replace_patiently(tmp, dst, check=lambda: None):
+    """os.replace(tmp, dst), tried for 1.5 s while another program has dst open
+    (REPLACE_PAUSES). `check` runs before EVERY try: a program that lets go of
+    a file may have just saved it."""
+    for i, pause in enumerate(REPLACE_PAUSES):
+        time.sleep(pause)
+        check()
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError:
+            if i == len(REPLACE_PAUSES) - 1:
+                raise
+
+
+def _take_place(tmp: Path, it: Item):
+    """Put the finished copy in the export's place. That moves the change time
+    of the file's other names (hard links): the exports among them that were
+    unchanged until now are looked at again."""
+    twins = []
+
+    def check():
+        check_same(it)
+        twins.clear()
+        for o in it.twins:
+            try:
+                if o.seen is not None and same_file(o.seen, look(o.path)):
+                    twins.append(o)
+            except OSError:
+                pass
+    replace_patiently(tmp, it.path, check)
+    for o in twins:
+        try:
+            now = look(o.path)
+        except OSError:
+            continue
+        if now[:3] == o.seen[:3]:
+            o.seen = now
+
+
 def write_item(it: Item):
     """Rewrite one export through a verified temporary copy. Sets action to
     'written' or 'error'."""
+    with it.lock or contextlib.nullcontext():
+        _write_item(it)
+
+
+def _write_item(it: Item):
     src = it.path
-    tmp = src.with_name(f"{src.stem}{TEMP_MARK}-{os.getpid()}{src.suffix}")
-    tmp_inplace = tmp.with_name(tmp.name + EXIFTOOL_INPLACE_SUFFIX)
+    tmp = src.with_name(f"{src.name}{TEMP_MARK}-{secrets.token_hex(3)}x{os.getpid()}.tmp")
     fingerprint = jpeg_fingerprint if src.suffix.lower() in JPEG_EXTS else image_fingerprint
     try:
-        st0 = src.stat()
+        check_same(it)
+        check_beside(it)
         fp0 = fingerprint(src)
         tags0 = all_tags(src)
-        # exiftool reads %d %f %e %c in the name given to -o as format codes
-        # (and %% is no escape), so a path with a % makes it create the copy
-        # somewhere else. For those paths Python makes the copy and exiftool
-        # edits it in place, which names no output file.
-        via_copy = "%" in str(tmp)
-        if via_copy:
-            shutil.copyfile(src, tmp)
-            args = ["-overwrite_original"]
-        else:
-            args = ["-o", str(tmp)]
+        # exiftool reads %d %f %e %c in the name given to -o as format codes, and
+        # %% is no escape; %%c is one: it gives a % and no copy number
+        args = ["-o", str(tmp).replace("%", "%%c")]
         for t in it.relation_remove:
             args.append(f"-XMP-dc:Relation-={t}")
         if it.relation_add:
             args.append(f"-XMP-dc:Relation+={it.relation_add}")
         if it.comment is not None:
             args.append(f"-IFD0:XPComment={it.comment}")
-        args.append(str(tmp) if via_copy else str(src))
+        args.append(str(src))
         rc, so, se = run_exiftool(args)
-        if rc != 0 or not tmp.exists():
+        if rc != 0 or not os.path.lexists(tmp):
             raise OSError(f"exiftool failed: {(se or so).strip()[:300]}")
         if fingerprint(tmp) != fp0:
             raise OSError("image data or ICC profile changed in the rewrite")
@@ -1133,20 +1384,34 @@ def write_item(it: Item):
         want_c = it.comment if it.comment is not None else tags0.get("IFD0:XPComment")
         if (tags1.get("IFD0:XPComment") or None) != (want_c or None):
             raise OSError(f"XPComment reads back {tags1.get('IFD0:XPComment')!r}")
-        st1 = src.stat()
-        if (st1.st_size, st1.st_mtime_ns) != (st0.st_size, st0.st_mtime_ns):
-            raise OSError("the export changed while it was being tagged")
-        os.replace(tmp, src)
+        with open(tmp, "r+b") as fh:
+            os.fsync(fh.fileno())         # on the disk before it is the only copy
+        check_beside(it)
+        _take_place(tmp, it)
         it.action = "written"             # a planning note stays in the report
+    except Stop as e:
+        it.action, it.code, it.reason = "error", e.code, str(e)
+    except PermissionError as e:
+        it.action, it.code = "error", "open_elsewhere"
+        it.reason = (f"it is open in another program, or Windows does not let it be "
+                     f"replaced ({e.strerror}): it stayed as it was")
     except Exception as e:  # noqa: BLE001 - every failure is reported per file
-        it.action, it.reason = "error", f"{type(e).__name__}: {e}"
+        it.action, it.code, it.reason = "error", "check", f"{type(e).__name__}: {e}"
     finally:
-        for leftover in (tmp, tmp_inplace):
-            if leftover.exists():
-                try:
-                    leftover.unlink()
-                except OSError:
-                    pass
+        _drop(tmp)
+
+
+def _drop(tmp):
+    """Delete a temporary file of this run; another program may be looking at it."""
+    for pause in (0, 0.1, 0.4):
+        time.sleep(pause)
+        try:
+            os.unlink(tmp)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -1187,7 +1452,7 @@ def _unreadable_export(path: Path, entry):
     kind of file its extension says. For a file it cannot parse exiftool
     answers with an Error, or with another File:FileType, not with nothing."""
     if entry is None:
-        return "no answer"
+        return "open in another program?"
     if entry.get("ExifTool:Error"):
         return str(entry["ExifTool:Error"])[:80]
     expected = (JPEG_FILETYPES if path.suffix.lower() in JPEG_EXTS
@@ -1225,6 +1490,21 @@ def _jpegs_with_signal(items, overrides):
 
 
 def build_items(exports, overrides, trio_blue_raw=TRIO_BLUE_IS_RAW):
+    _sib_cache.clear()                    # what an earlier run listed is old
+    # before the first read: what is written later rests on what is read from here on
+    looks, gone = {}, set()
+    for x in exports:
+        try:
+            looks[x] = look(x)
+        except FileNotFoundError:
+            gone.add(x)
+        except OSError:
+            pass
+    found = len(exports)
+    exports = drop_repeats(exports, looks)
+    if len(exports) < found:
+        print(f"  {found - len(exports)} of them found again on another path "
+              f"(a junction): counted once")
     p = Progress("reading exports")
     meta = read_tags(exports, ["-XMP-xmp:Label", *SIGNAL_TAGS, "-XMP-dc:Relation",
                                "-IFD0:XPComment", "-IFD0:Model",
@@ -1232,20 +1512,29 @@ def build_items(exports, overrides, trio_blue_raw=TRIO_BLUE_IS_RAW):
                      extra=["-fast2"], progress=p)
     items, origs = [], {}
     for x in exports:
-        it = Item(x)
+        it = Item(x, seen=looks.get(x))
         m = meta.get(_key(x))
         unreadable = _unreadable_export(x, m)
-        if unreadable:
-            it.action = "error"
-            it.reason = f"exiftool could not read the export ({unreadable})"
+        if x in gone:
+            it.action, it.code, it.reason = "error", "gone", "the export is gone"
+        elif unreadable or it.seen is None:
+            it.action, it.code = "error", "unreadable"
+            it.reason = (f"exiftool could not read the export "
+                         f"({unreadable or 'it cannot be looked at'})")
+        if it.action:
             items.append((it, None, None, None))
             continue
+        it.big = str(m.get("File:FileType", "")).upper() == "BTF"
         it.label = str(m.get("XMP-xmp:Label", "") or "")
         it.model = str(m.get("IFD0:Model", "") or "")
         base = export_base(x)
-        sibs = siblings(base)
-        stem = match_original(x.stem, sibs)
-        exts = dict(sibs.get(stem, {})) if stem else {}
+        sibs = siblings(base)             # listed before the originals are read
+        if sibs is None:
+            it.action, it.code = "error", "folder"
+            it.reason = f"the originals' folder could not be listed: {base}"
+            items.append((it, None, None, None))
+            continue
+        exts, it.beside = originals_of(x, sibs)
         tif = sorted(e for e in exts if e in TIFF_EXTS)
         tpath = base / exts[tif[0]] if tif else None
         if tpath is not None:
@@ -1292,7 +1581,22 @@ def build_items(exports, overrides, trio_blue_raw=TRIO_BLUE_IS_RAW):
                     + ("the profile an earlier run recorded is kept" if kept
                        else "its colour profile is not recorded"))
             it.reason = f"{it.reason}; {note}" if it.reason else note
-    return [t[0] for t in items]
+    out = [t[0] for t in items]
+    _pair_hard_links(out)
+    return out
+
+
+def _pair_hard_links(items):
+    """Exports to be written that are one file under two names know each other."""
+    same = {}
+    for it in items:
+        if it.action == "write" and it.seen.links > 1 and it.seen.file_id:
+            same.setdefault(it.seen.file_id, []).append(it)
+    for group in same.values():
+        if len(group) > 1:
+            lock = threading.Lock()
+            for it in group:
+                it.lock, it.twins = lock, [o for o in group if o is not it]
 
 
 def write_report(items, path: Path):
@@ -1490,6 +1794,16 @@ def _main(a):
             release_run_lock(lock)
 
 
+def _tell_temps(temps, apply):
+    """Name the temporary copies that are still there."""
+    for t in temps:
+        why = "could not be removed" if apply else "the next --apply removes it"
+        print(f"  a temporary file of an interrupted run ({why}): {t}")
+        if not str(t).endswith(".tmp"):
+            print("    WARNING: to other programs it looks like one more photo: "
+                  "remove it before any sync or backup")
+
+
 def _run(a, roots, ov_path, overrides, ver):
     stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     report = Path(a.report) if a.report else log_dir() / f"{stamp}_report.csv"
@@ -1499,11 +1813,10 @@ def _run(a, roots, ov_path, overrides, ver):
           f" | overrides: {len(overrides)} ({ov_path})"
           f"{' | trio Blue = RAW' if a.trio_blue_raw else ''}"
           f"{f' | max rewrites {limit}' if limit is not None else ''}")
-    if a.apply:
-        for t in clean_stale_temps(roots):
-            print(f"  removed a temporary file left by an interrupted run: {t}")
     print("  finding exports ...", flush=True)
-    exports = find_exports(roots)
+    temps = []
+    exports = find_exports(roots, temps)
+    _tell_temps(remove_temps(temps) if a.apply else temps, a.apply)
     print(f"  {len(exports)} export(s) below {EXPORT_FOLDER}")
     items = build_items(exports, overrides, trio_blue_raw=a.trio_blue_raw)
 

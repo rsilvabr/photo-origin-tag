@@ -252,10 +252,9 @@ The round after jxl-photo's I/O round of 14/11. Report
 ## State (23/12/2026)
 - v0.9.0 (R1): 611 tests, Python 3.12 to 3.15; new ones in `tests/test_r1_*.py`
   (helpers in `tests/r1_help.py`). Copies of 26 real exports and 2 real JPEGs: the
-  same bytes and rows as v0.8.0. Not released: local tags `v0.9.0-dev1`, `-dev2`
-  (after the check: `AI_tools/261223_R1_checker_report.md`). The owner's copy is
-  still v0.8.0; before it is replaced, both versions simulate over the library
-  and the rows are compared (needs the owner's word).
+  same bytes and rows as v0.8.0, and the same decision for all 8,806 exports of
+  the owner's library (both versions simulated, 2026-12-23). The owner's copy in
+  `jxl-photo_LOCAL\origin_tag` is v0.9.0.
 
 ## State (15/11/2026)
 - v0.8.0 (the I/O round): `SKIP_DIRS` with `CaptureOne`, `OPEN_AHEAD`; 180

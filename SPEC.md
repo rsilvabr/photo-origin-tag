@@ -166,7 +166,11 @@ fotos até dezembro de 2026; hoje é o `D:`.
   isso virava código 3 depois de gravar os arquivos, e a tarefa parava o dia.
 - (v0.9.0) Pasta que o Windows não deixa listar, ou cujo nome termina em ponto
   ou espaço (o Windows abriria a pasta sem ele) → linha `error` própria, código 1.
-  O mesmo arquivo por dois caminhos (junction) conta uma vez; hard links são dois.
+  Só é erro se pode haver export nela (raiz, `_EXPORT` ou abaixo, ou com um
+  `_EXPORT` dentro); senão linha `skip` e aviso, código 0.
+- (v0.9.0) O mesmo arquivo por dois caminhos (junction) conta uma vez; se o
+  `_EXPORT` é de duas pastas e as duas têm originais para ele, revisão. Hard links
+  são dois.
 - (v0.9.0) Para outro programa: `--json` (plano ou resultado, gravado inteiro),
   `--apply --plan` (só o que a simulação mostrou e que não mudou; o que é gravado
   vem do plano novo, nunca do arquivo), `--version`, `PHOTO_ORIGIN_TAG_EXIFTOOL`.

@@ -77,10 +77,8 @@ def test_version_needs_nothing_else(capsys, monkeypatch):
     assert re.findall(r'(?m)^VERSION = "([^"]+)"$', text) == [pot.VERSION]
 
 
-@pytest.mark.parametrize("stay_open", [True, False])
-def test_the_variable_names_another_exiftool(shown, monkeypatch, capsys, stay_open):
+def test_the_variable_names_another_exiftool(shown, monkeypatch, capsys):
     base, exports, _ = shown
-    monkeypatch.setattr(pot, "EXIFTOOL_STAY_OPEN", stay_open)
     monkeypatch.setenv("PHOTO_ORIGIN_TAG_EXIFTOOL", r"Z:\nowhere\exiftool.exe")
     assert run(base, "--apply") == pot.EXIT_USAGE
     assert r"Z:\nowhere\exiftool.exe" in capsys.readouterr().err
@@ -362,15 +360,6 @@ def test_another_answer_now_is_not_what_was_shown(shown, tmp_path):
     assert tags(exports[0]) == ([], None) and tags(exports[1]) == TAGGED
 
 
-def test_two_names_of_one_file_from_a_plan(shown):
-    base, exports, plan = shown
-    twin = exports[0].with_name("DSC_0001_twin.tif")
-    os.link(exports[0], twin)
-    assert run(base, "--json", plan) == 0
-    assert apply(plan) == 0
-    assert tags(exports[0]) == tags(twin) == TAGGED
-
-
 @pytest.mark.parametrize("change,says", [
     (lambda d: d.update(program="another"), "was not written by"),
     (lambda d: d.update(format=2), "format 2"),
@@ -439,14 +428,26 @@ def test_a_stop_in_a_planned_write_leaves_no_temp(shown, monkeypatch):
     assert temps_below(base) == [] and tags(exports[0]) == ([], None)
 
 
-def test_every_code_is_a_known_one():
+# what a program that shows the rows in another language goes by: these words
+# stay as they are, and the README lists them
+CODES = {
+    "no_original", "needs_label", "label_contradicts", "trace_unclear", "jpeg_unreadable",
+    "depth", "mix", "other_name",
+    "other_origin", "comment", "archived", "archive_unclear", "xmp", "read_only", "bigtiff",
+    "link", "mark",
+    "unreadable", "changed", "originals_changed", "original_open", "open_elsewhere", "gone",
+    "check", "folder",
+    "not_attempted", "held",
+}
+
+
+def test_the_words_for_the_reasons_do_not_change():
     text = (REPO / "photo_origin_tag.py").read_text(encoding="utf-8")
-    listed = text[text.index("CODES = {"):text.index("}", text.index("CODES = {"))]
-    rest = text.replace(listed, "")
-    assert all(f'"{c}"' in rest for c in pot.CODES), \
-        [c for c in pot.CODES if f'"{c}"' not in rest]
-    used = set(re.findall(r'(?m)^ +it\.code(?:, it\.reason)? = "(\w+)"', rest))
-    used |= set(re.findall(r'it\.action, it\.code(?:, it\.reason)? = "\w+", "(\w+)"', rest))
-    used |= set(re.findall(r'(?:Stop|review)\(\s*"(\w+)"', rest))
-    used |= set(re.findall(r'(?<!\{")code="(\w+)"', rest))
-    assert used and used <= pot.CODES, used - pot.CODES
+    used = set(re.findall(r'(?m)^ +it\.code(?:, it\.reason)? = "(\w+)"', text))
+    used |= set(re.findall(r'it\.action, it\.code(?:, it\.reason)? = "\w+", "(\w+)"', text))
+    used |= set(re.findall(r'(?:Stop|review)\(\s*"(\w+)"', text))
+    used |= set(re.findall(r'\bcode="(\w+)"', text))
+    used |= set(re.findall(r'": \("(\w+)", \(f"', text))          # _ARCHIVE_REFUSALS
+    assert used == CODES
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    assert [c for c in CODES if f"`{c}`" not in readme] == []

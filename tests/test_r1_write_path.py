@@ -137,21 +137,26 @@ def test_the_same_id_on_two_disks_is_two_files(monkeypatch):
     a, b = Path(r"X:\_EXPORT\a.tif"), Path(r"Y:\_EXPORT\a.tif")
     lk = pot.Look(1, 2, (3, 4), 5)
     monkeypatch.setattr(pot.os.path, "realpath", lambda p: str(p))
-    assert pot.drop_repeats([a, b], {a: lk, b: lk}) == [a, b]
+    assert pot.drop_repeats([a, b], {a: lk, b: lk}) == ([a, b], [])
     monkeypatch.setattr(pot.os.path, "realpath", lambda p: "one path")
-    assert pot.drop_repeats([a, b], {a: lk, b: lk}) == [a]
+    assert pot.drop_repeats([a, b], {a: lk, b: lk}) == ([a], [])
     for two in (lk._replace(links=2), lk._replace(is_link=True), lk._replace(file_id=None)):
-        assert pot.drop_repeats([a, b], {a: two, b: two}) == [a, b]
+        assert pot.drop_repeats([a, b], {a: two, b: two}) == ([a, b], [])
 
 
 @pytest.mark.parametrize("workers", [1, 3])
 def test_two_exports_that_are_one_file_are_both_tagged(one, tmp_path, workers):
+    """Two names on purpose, never "found twice". Writing one moves the change
+    time of the other, which then asks for another run."""
     base, p = one
     q = p.with_name("DSC_0001_again.tif")
     os.link(p, q)
+    assert run(base, "--apply", "--workers", workers) == 1
+    rows = report_rows(tmp_path)
+    assert {rows[x.name]["action"] for x in (p, q)} == {"written", "error"}
+    assert any("run again" in rows[x.name]["reason"] for x in (p, q))
     assert run(base, "--apply", "--workers", workers) == 0
     assert tags(p) == tags(q) == JPEG_TAGS
-    assert "hard link" in row(tmp_path, p)["reason"]
 
 
 def test_a_hard_linked_export_someone_else_changed_is_not_taken_for_our_own_step(
@@ -164,26 +169,6 @@ def test_a_hard_linked_export_someone_else_changed_is_not_taken_for_our_own_step
         keep_date(p, lambda: flip_in_place(p)), changed.append(p.read_bytes())))
     assert run(base, "--apply") == 1
     assert p.read_bytes() == q.read_bytes() == changed[0]
-
-
-def test_a_twin_that_is_another_file_by_now_is_not_looked_at_again(
-        one, tmp_path, monkeypatch):
-    base, p = one
-    q = p.with_name("DSC_0001_again.tif")
-    os.link(p, q)
-    real_replace, changed = os.replace, []
-
-    def replace(a, b):
-        real_replace(a, b)
-        if Path(b) == p:                               # the first name is done
-            keep_date(q, lambda: flip_in_place(q))     # one file of its own now
-            keep_date(q, lambda: (shutil.copy2(q, tmp_path / "n"), q.unlink(),
-                                  shutil.move(tmp_path / "n", q)))
-            changed.append(q.read_bytes())
-    monkeypatch.setattr(pot.os, "replace", replace)
-    assert run(base, "--apply") == 1
-    assert tags(p) == JPEG_TAGS and q.read_bytes() == changed[0]
-    assert "changed while" in row(tmp_path, q)["reason"]
 
 
 def test_the_other_name_of_an_export_keeps_the_old_file(one, tmp_path):
@@ -401,8 +386,7 @@ import photo_origin_tag as pot
 real = pot.ExifToolProcess.__init__
 def init(self):
     real(self)
-    with open({pids!r}, "a") as f:
-        f.write(str(self.p.pid) + "\\n")
+    open({pids!r} + f"/{{self.p.pid}}", "w").close()       # two workers, one file: a line is lost
 pot.ExifToolProcess.__init__ = init
 {more}
 sys.exit(pot.main(sys.argv[1:]))
@@ -426,7 +410,8 @@ def big(tmp_path, hostile):  # noqa: F811
 
 
 def start(tmp_path, base, *args, more=""):
-    pids = tmp_path / "pids.txt"
+    pids = tmp_path / "pids"
+    pids.mkdir()
     code = BIG.format(repo=str(REPO), pids=str(pids), more=more)
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
     p = subprocess.Popen([sys.executable, "-c", code, str(base), "--apply", *args], env=env,
@@ -439,14 +424,14 @@ def start(tmp_path, base, *args, more=""):
 def test_a_killed_run_leaves_whole_exports_and_the_next_one_cleans_up(big, tmp_path, workers):
     base, exports = big
     old = exports[0].read_bytes()
-    p, pids = start(tmp_path, base, "--workers", str(workers))
+    p, pids = start(tmp_path, base, "--workers", str(workers), more=(
+        "import time\npot.replace_patiently = lambda *a: time.sleep(600)"))
     try:
         # every exiftool of the run has to be known before the kill, or one is left
         # behind: the plan's, which writes too with one worker, and one per worker
         want = 1 if workers == 1 else 1 + workers
         for _ in itertools.count():
-            known = pids.read_text().split() if pids.exists() else []
-            if p.poll() is not None or (len(known) == want and temps_below(base)):
+            if p.poll() is not None or (len(os.listdir(pids)) == want and temps_below(base)):
                 break
             time.sleep(0.002)
         assert p.poll() is None, "it was over before it could be killed"
@@ -454,7 +439,7 @@ def test_a_killed_run_leaves_whole_exports_and_the_next_one_cleans_up(big, tmp_p
         p.wait()
     finally:
         time.sleep(1)
-        for pid in pids.read_text().split():           # its exiftool lives on
+        for pid in os.listdir(pids):           # its exiftool lives on
             subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True, check=False)
     left = temps_below(base)
     assert len(left) <= workers and all(n.endswith(".tmp") for n in left)

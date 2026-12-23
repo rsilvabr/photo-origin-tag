@@ -419,12 +419,9 @@ def test_a_killed_runs_temp_is_removed_and_never_taken_for_an_export(tmp_path):
 
 
 @real
-@pytest.mark.parametrize("workers,stay_open", [(2, True), (1, False)])
-def test_workers_and_spawn_mode_write_the_same(library, tmp_path, monkeypatch,
-                                                workers, stay_open):
+def test_two_workers_write_the_same(library):
     base, e = library
-    monkeypatch.setattr(pot, "EXIFTOOL_STAY_OPEN", stay_open)
-    assert run(base.parent, "--apply", "--workers", workers) == 0
+    assert run(base.parent, "--apply", "--workers", 2) == 0
     assert not pot._ALL_PROCS                  # every exiftool closed at the end
     assert tags(e["raw"]) == ([], "Source: RAW")
     assert tags(e["jpeg"]) == (["jxlphoto-origin:jpeg"], "Source: JPEG")

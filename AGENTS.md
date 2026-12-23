@@ -29,12 +29,26 @@ this one holds.
   first read. `Item.seen` (`look`: size, date in ns, volume + file id, NTFS's
   change time) and `Item.beside` (`originals_of`: name, size, date of each
   original, from the folder listing the plan used) are compared at the start of
-  `write_item`, and `seen` before EVERY try of the rename. A number the first
+  `write_item` and before EVERY try of the rename, with the archive of a JPG_only
+  JPEG (`check_unchanged`, one function for all three). A number the first
   look did not get is not compared; one that is missing now is a difference.
 - The change time moves with one's own steps (attribute, hard link, date): the
-  tagger does none of these to an export. The one exception is the rename onto
-  a hard-linked name, which moves it for the file's other names: `_take_place`
-  looks at those again (`Item.twins`), and they are written one by one.
+  tagger does none of these to an export. The rename onto a hard-linked name
+  moves it for the file's other names: a second export among them says "run
+  again" and is tagged in the next run. `seen` is never taken anew after the plan.
+- `-a -G1:4` numbers a tag over the whole file: the comment of page 1 arrives as
+  `IFD0:Copy1:XPComment` when page 2 has one. `_plain_names` gives the plain name
+  back, and two different values under one name refuse the write.
+- An export on two paths is one only when the originals' folder is the same one
+  (`drop_repeats`); when `_EXPORT` itself is the junction and both folders have
+  originals for it, both rows are `review` (`other_name`). An override that names
+  the export by another path (compared by file id) is `review` too.
+- A file is taken only under the name its folder lists: the rename would give it
+  the spelling it was asked for (`listed_name`).
+- Ctrl+C kills this thread's exiftool before the temporary copy is deleted
+  (`BaseException` in `run_exiftool`); what stays all the same is in `leftovers`.
+- A folder that Windows refuses is an error (exit 1) only when it is a ROOT, at or
+  below an `_EXPORT`, or has one in it; else a `skip` row and a warning.
 - `beside` is listed BEFORE the originals are read.
 - "Cannot look" and "cannot read" are answers of their own: `is_there` (True /
   False / None), `archive_state`, `jpeg_has_signal=None`, `siblings()` None.
@@ -55,7 +69,8 @@ this one holds.
 - `--plan` only takes away: what is written comes from the fresh plan, never from
   the file. `seen` is compared there as text, so a missing number is a difference.
 - For the window (jxl-photo-gui): `VERSION = "..."` as text in the file, the
-  JSON's `format`, the words in `CODES`, the exit codes, the lock file and its
+  JSON's `format`, the words of `code` (`CODES` in `tests/test_r1_json_plan.py`,
+  listed in the README), the exit codes, the lock file and its
   byte do not change without it.
 - Not done on purpose: holding the file (Capture One's export would fail), a
   second pass for changed files, dates put back, tags written into masters, a
@@ -235,9 +250,10 @@ The round after jxl-photo's I/O round of 14/11. Report
   only; reading their data ahead was not tried for the planning.
 
 ## State (23/12/2026)
-- v0.9.0 (R1): 565 tests, Python 3.12 to 3.15; new ones in `tests/test_r1_*.py`
+- v0.9.0 (R1): 601 tests, Python 3.12 to 3.15; new ones in `tests/test_r1_*.py`
   (helpers in `tests/r1_help.py`). Copies of 26 real exports and 2 real JPEGs: the
-  same bytes and rows as v0.8.0. Not released: local tag `v0.9.0-dev1`. The owner's copy is
+  same bytes and rows as v0.8.0. Not released: local tags `v0.9.0-dev1`, `-dev2`
+  (after the check: `AI_tools/261223_R1_checker_report.md`). The owner's copy is
   still v0.8.0; before it is replaced, both versions simulate over the library
   and the rows are compared (needs the owner's word).
 

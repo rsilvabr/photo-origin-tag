@@ -66,11 +66,10 @@ def test_find_exports_filters_names_before_making_paths(tmp_path, monkeypatch):
 
 # --------------------------------------------- F2: exiftool missing or broken
 @real
-@pytest.mark.parametrize("stay_open", [True, False], ids=["stay-open", "spawn"])
 @pytest.mark.parametrize("exe", ["exiftool-that-is-not-there", sys.executable],
                          ids=["missing", "broken"])
 def test_no_working_exiftool_is_a_usage_error(tmp_path, monkeypatch, capsys,
-                                              exe, stay_open):
+                                              exe):
     """[old fails] every export read as unreadable: exit 1, and a scheduled
     task went on to make masters from untagged exports."""
     base = tmp_path / HOSTILE / "x"
@@ -79,7 +78,6 @@ def test_no_working_exiftool_is_a_usage_error(tmp_path, monkeypatch, capsys,
     b = p.read_bytes()
     pot.close_exiftools()                        # the helpers' exiftool would answer
     monkeypatch.setattr(pot, "EXIFTOOL", exe)
-    monkeypatch.setattr(pot, "EXIFTOOL_STAY_OPEN", stay_open)
     assert run(base, "--apply") == pot.EXIT_USAGE == 2
     assert "exiftool" in capsys.readouterr().err
     assert p.read_bytes() == b

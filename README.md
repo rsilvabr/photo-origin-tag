@@ -189,8 +189,8 @@ The summary now says `written` instead of `write`. Run it on as many roots as yo
 | `ok` | already carries these tags; nothing to do |
 | `review` | the rules cannot decide; left alone (`reason` says why, and names a tag the export already has) |
 | `refuse` | the tool will not write into it (below) |
-| `skip` | it carries jxl-photo markers: a decoded master, not an export |
-| `error` | it could not be read, it changed meanwhile, or the write or its check failed; the file stayed as it was. A folder that could not be looked into has a row of its own |
+| `skip` | it carries jxl-photo markers: a decoded master, not an export; or a folder that Windows refuses to list and that has no `_EXPORT` in it |
+| `error` | it could not be read, it changed meanwhile, or the write or its check failed; the file stayed as it was. A folder that could not be looked into, and may hold exports, has a row of its own |
 
 What the simulation shows is what `--apply` does. A few things only the write can see, and they end as `error`: a file that is cut, a picture stored below a page (a SubIFD), a file that is open in another program, a folder the tool may not write into.
 
@@ -198,7 +198,7 @@ What the simulation shows is what `--apply` does. A few things only the write ca
 
 - an export already tagged with another origin, by an earlier run or by hand: only an override replaces it;
 - a comment that is not exactly one of this tool's, even one that starts with `Source: `, or is only `0`: never, override or not. Your own notes in "Comments" are safe;
-- an export whose metadata ExifTool cannot read whole (any warning about its XMP, and any other that ExifTool does not call minor): what cannot be read could be lost in the write;
+- an export whose metadata ExifTool cannot read whole (any warning about its XMP, any other that ExifTool does not call minor, or two pages that say different things): what cannot be read could be lost in the write;
 - a JPEG that is archived already, or of which that cannot be told ([below](#jpeg-only-exports-_exportjpg_only));
 - a read-only file, a BigTIFF (ExifTool cannot write it) and a symbolic link.
 
@@ -216,17 +216,18 @@ D:\Photos\2025\250412_Park\_EXPORT\TIFF16\Park_web_01.tif,jpeg,renamed export of
 D:\Photos\2019\190801_Trip,raw,everything here was shot RAW only
 ```
 
-`origin` is `raw`, `jpeg`, `tiff8` or `tiff16`. The same path on two lines is accepted only with the same origin; an invalid file stops the run before it starts (exit 2). So does a line that points nowhere: neither its file or folder is there nor the folder that held it, or Windows does not let the tool look. The paths include the drive letter, so if your photo disk gets another letter or a folder is renamed, the run stops and names the lines; change them, or put `#` before them. A line that matched no export of this run is only a warning, given before anything is written.
+`origin` is `raw`, `jpeg`, `tiff8` or `tiff16`. The same path on two lines is accepted only with the same origin; an invalid file stops the run before it starts (exit 2). So does a line that points nowhere: neither its file or folder is there nor the folder that held it, or Windows does not let the tool look. The paths include the drive letter, so if your photo disk gets another letter or a folder is renamed, the run stops and names the lines; change them, or put `#` before them. A line that matched no export of this run is only a warning, given before anything is written. A line that names an export by another path than the one the run found it under (through a junction or a share name) sends it to review: write the path that the report shows.
 
 ## Safety guarantees
 
 - **Simulation by default.** Nothing is written without `--apply`.
 - **Never guesses.** An export with no original, an unexpected mix of originals, a missing label where one is needed or a label that contradicts the files is left alone and listed. "Could not be read" and "could not be looked at" never count as "is not there".
-- **Every write is checked before it counts.** ExifTool writes a temporary copy next to the file (`<whole name>~origin-tag-tmp-<6 characters>x<pid>.tmp`). The copy is compared with the export: the image bytes of every page (hashed without decompressing), the ICC profile byte for byte, the XMP byte for byte when nothing is written into it, and every other tag. Only the two tags written may differ, plus the bookkeeping ExifTool updates when it rewrites a file (data offsets, `XMPToolkit`) and empty XMP lists, which it leaves out. Then the copy is flushed to the disk and takes the export's name in one step (`os.replace`). If anything differs, the copy is deleted, the export stays as it was, and the file is an `error`.
-- **Only the file it looked at is replaced.** Before the tool reads an export for the first time it notes its size, date, Windows' number for the file and the time Windows keeps of its last change, which shows even an edit that puts the old date back. It compares them again before the write and right before the replacement; the names, sizes and dates of the originals too. Any difference stops the write. (On a network share that does not give all four, it compares the ones it gets.)
+- **Every write is checked before it counts.** ExifTool writes a temporary copy next to the file (`<whole name>~origin-tag-tmp-<6 characters>x<pid>.tmp`). The copy is compared with the export: the image bytes of every page (hashed without decompressing), the ICC profile byte for byte, the XMP byte for byte when nothing is written into it, and every other tag. Only the two tags written may differ, plus the bookkeeping ExifTool updates when it rewrites a file (data offsets, `XMPToolkit`) and empty XMP lists, which it leaves out. (When the origin goes into the XMP, ExifTool writes the XMP anew: blanks at the end of a value can go.) Then the copy is flushed to the disk and takes the export's name in one step (`os.replace`). If anything differs, the copy is deleted, the export stays as it was, and the file is an `error`.
+- **Only the file it looked at is replaced.** Before the tool reads an export for the first time it notes its size, date, Windows' number for the file and the time Windows keeps of its last change, which shows even an edit that puts the old date back. It compares them again before the write and right before every try of the replacement; the names, sizes and dates of the originals too, and for a JPEG whether it is archived. Any difference stops the write. (On a network share that does not give all four, it compares the ones it gets.)
 - **An export that is open in a viewer** cannot be replaced: the tool tries for a second and a half, then leaves it and says so.
 - **A temporary copy left by a killed run** is removed by the next `--apply` over that folder, and only while its export is there. Its name ends in `.tmp`, so no other program takes it for a photo. A simulation names it and removes nothing. (Copies that v0.8.0 or older left end in `.tif`, like a photo: remove those before a sync or backup.)
-- **Hard links.** An export that has a second name on the disk is written under the name the tool found; the other name keeps the old file, and the report says so.
+- **Hard links.** An export that has a second name on the disk is written under the name the tool found; the other name keeps the old file, and the report says so. If both names are exports, the second one may ask for another run.
+- **Junctions.** An export found on two paths counts once. If its `_EXPORT` belongs to two folders, and both have originals for it, neither decides: both paths are listed for review.
 - **One `--apply` at a time.** A second one (a scheduled run starting while you run one by hand) stops before doing anything, exit 2: two runs would compete for the disk and remove each other's temporary copies. The lock is held by the running process, so a killed run leaves none behind.
 - **No mass rewrite without you.** With `--max-rewrites N` (meant for unattended runs), `--apply` writes nothing when more than N writes would change tags an earlier run wrote, exit 4. New exports never count. See [Settings](#settings) for what can cause one.
 - **Hostile paths.** Every file test of the suite runs in a folder with Japanese, `[ ]`, a space and `%` in its name; one test uses a path over 260 characters. A folder whose name ends in a dot or a space is not entered and is listed as an `error`: Windows would open the folder without it.
@@ -285,8 +286,8 @@ Changing a profile's wording (`PROFILE_EXIF_SRGB`, `PROFILE_EXIF_ADOBE`, `PROFIL
 
 | Code | Meaning |
 |---|---|
-| 0 | no file errored (also a simulation, even with files in review or refused). Read the output too: an override line that matched nothing is only a warning |
-| 1 | some file errored and stayed as it was, or a folder could not be looked into (the report says which); or the `--json` file could not be written |
+| 0 | no file errored (also a simulation, even with files in review or refused). Read the output too: an override line that matched nothing, or another folder that Windows refuses to list, is only a warning |
+| 1 | some file errored and stayed as it was, or a folder that may hold exports could not be looked into: a ROOT, an `_EXPORT` or a folder in it, a folder with an `_EXPORT` in it (the report says which); or the `--json` file could not be written |
 | 2 | nothing ran: a root that does not exist, an invalid or missing `--overrides` file or a line in it that points nowhere, a `--plan` that is not a simulation's, a bad `--workers` or `--max-rewrites`, `tifffile` missing for `--apply`, ExifTool missing or not answering, another `--apply` running |
 | 3 | the run was aborted (Ctrl+C or an unexpected error); the report is still written, and the files not reached stay `write`, reason `not attempted` |
 | 4 | `--apply` wrote nothing: more writes would change tags an earlier run wrote than `--max-rewrites` allows (the report lists them all, reason `not written`) |
@@ -309,7 +310,7 @@ A run with `--apply` before the step that builds your masters keeps new exports 
 
 - **Give it the same roots as the step that builds the masters.** If that step reads the whole drive, pass the drive (`G:\`), not a list of year folders: a list has to be edited every January, and a year folder that does not exist yet stops the run (exit 2).
 - **Pass `--max-rewrites`** (50, say): a normal run only tags new exports, which never count, so the limit only trips when something would rewrite tags of earlier runs (see [Settings](#settings)). Then nothing is written, exit 4, and you run it by hand after a look at the report and a backup.
-- **Stop the chain at exit code 2 or above** (the tool did not run, was aborted, or refused a mass rewrite), so no master is made from an untagged export that day. Exit code 1 means some files errored and stayed as they were, or a folder could not be looked into; the rest was tagged. A folder that Windows always refuses belongs in `SKIP_DIRS`, or every run ends with 1.
+- **Stop the chain at exit code 2 or above** (the tool did not run, was aborted, or refused a mass rewrite), so no master is made from an untagged export that day. Exit code 1 means some files errored and stayed as they were, or a folder that may hold exports could not be looked into; the rest was tagged.
 - **Send its output to a log file** (`>> tagger.log 2>&1`): the reason for a 2 or 3 is in it, and the summary of every run.
 
 ## From another program
@@ -321,13 +322,13 @@ python photo_origin_tag.py "D:\Photos\2025\250412_Park" --json plan.json
 python photo_origin_tag.py --apply --plan plan.json --json result.json
 ```
 
-**`--json`** is written whole, under another name first, however the run ended (exit 0 to 4; after an option the tool does not know there is none). At the top: `program`, `version`, `format` (1), `apply`, `exit`, `error`, `can_write` with `cannot_write_why` (without `tifffile` an `--apply` would not start), `options`, `warnings` (each with a `code`: `override_unused`, `old_leftover`, `too_many_rewrites`), `leftovers` (temporary copies still there) and `items`. An item has the columns of the report except `model`, and:
+**`--json`** is written whole, under another name first, however the run ended (exit 0 to 4; after an option the tool does not know there is none). At the top: `program`, `version`, `format` (1), `apply`, `exit`, `error`, `can_write` with `cannot_write_why` (without `tifffile` an `--apply` would not start), `options`, `warnings` (each with a `code`: `override_unused`, `old_leftover`, `too_many_rewrites`, `folder`), `leftovers` (temporary copies still there) and `items`. An item has the columns of the report except `model`, and:
 
-- `code`: the reason in one fixed word, for a program that says it in another language. `review`: `no_original` `needs_label` `label_contradicts` `trace_unclear` `jpeg_unreadable` `depth` `mix`. `refuse` and `skip`: `other_origin` `comment` `archived` `archive_unclear` `xmp` `read_only` `bigtiff` `link` `mark`. `error`: `unreadable` `changed` `originals_changed` `original_open` `open_elsewhere` `gone` `check` `folder`, and `archived` or `archive_unclear` when that happened during the run. `write` in the result of an `--apply`: `not_attempted` `held`;
+- `code`: the reason in one fixed word, for a program that says it in another language. `review`: `no_original` `needs_label` `label_contradicts` `trace_unclear` `jpeg_unreadable` `depth` `mix` `other_name`. `refuse` and `skip`: `other_origin` `comment` `archived` `archive_unclear` `xmp` `read_only` `bigtiff` `link` `mark`, and `folder` for a folder that was not looked into. `error`: `unreadable` `changed` `originals_changed` `original_open` `open_elsewhere` `gone` `check` `folder`, and `archived` or `archive_unclear` when that happened during the run. `write` in the result of an `--apply`: `not_attempted` `held`;
 - `comment`, `relation_add`, `relation_remove`: what is written; `rewrite`: whether it changes tags of an earlier run;
 - `seen`, `beside`: what the export and its originals were. Text, to be kept as it is.
 
-**`--plan`** can only take away. You may delete rows from the file; the tool plans the exports in it anew and writes one only when the export, its originals and the tags to be written are still those of its row. Anything else is an `error` (`changed`, `originals_changed`) and stays as it is; an export that was tagged meanwhile is `ok`. What is written never comes from the file, and nothing outside it is touched. Give it the same `--trio-blue-raw` and `--overrides` as the simulation.
+**`--plan`** can only take away. You may delete rows from the file; the tool plans the exports in it anew and writes one only when the export, its originals and the tags to be written are still those of its row. Anything else is an `error` (`changed`, `originals_changed`) and stays as it is; an export that was tagged meanwhile is `ok`. What is written never comes from the file, and nothing outside it is touched. A path has to be spelled as its folder lists it. Give it the same `--trio-blue-raw` and `--overrides` as the simulation.
 
 ## The other script: `pastas_exportar_tiff.py`
 
@@ -346,7 +347,7 @@ python pastas_exportar_tiff.py --no-web   # scan + the .md list only
 python -m pytest tests -q
 ```
 
-565 tests, with the real ExifTool (they are skipped without it); about two minutes with `pytest-xdist` and `-n 6`. Every file test runs in a folder with Japanese, `[ ]`, a space and `%` in its name; the main fixtures run a second time without the `%`. Every rule of [How it decides](#how-it-decides), every refusal, the re-run, the rollback when a check fails, compressed and uncompressed TIFFs, a run that is killed or stopped in the middle of a write, and what another program does to a photo meanwhile. One end-to-end test runs jxl-photo's encoder on a tagged export when a jxl-photo checkout sits beside this repo (skipped otherwise).
+601 tests, with the real ExifTool (they are skipped without it); about two minutes with `pytest-xdist` and `-n 6`. Every file test runs in a folder with Japanese, `[ ]`, a space and `%` in its name; the main fixtures run a second time without the `%`. Every rule of [How it decides](#how-it-decides), every refusal, the re-run, the rollback when a check fails, compressed and uncompressed TIFFs, a run that is killed or stopped in the middle of a write, and what another program does to a photo meanwhile. One end-to-end test runs jxl-photo's encoder on a tagged export when a jxl-photo checkout sits beside this repo (skipped otherwise).
 
 ## Changelog
 

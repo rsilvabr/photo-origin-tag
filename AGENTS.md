@@ -23,16 +23,29 @@ README.md (use).
 ## Decisions taken (25/12/2026, v0.10.0, packed JPEGs)
 The state table is `tests/test_packed_jpegs.py`: change it first, then the code.
 - `archived` is asked for a JPG_only JPEG about to be written, in the plan (one
-  listing per `_EXPORT`) and anew at the start of the write and before every try
-  of the rename. `archive_folders` holds the places of jxl-photo's nine modes; a
-  test asks jxl-photo itself (`resolve_output_transcode`) for them, so a new mode
-  or folder name there turns it red.
-- A JXL of the name at one of those places refuses whatever it holds and whatever
-  the list says. In any other folder of the `_EXPORT` it refuses unless it is
-  proven another's: no `jbrd` box (a TIFF's master), or its list names the MD5 of
-  another JPEG of that name that is there now. Unknown = left alone.
+  listing per `_EXPORT`) and anew before every try of the rename (not at the
+  start of the write: it cost as much and decided nothing). `archive_folders`
+  holds the places of jxl-photo's nine modes; a test asks jxl-photo itself
+  (`resolve_output_transcode`) for them, so a new mode or folder name there turns
+  it red.
+- Its MD5 in a list refuses always. A JXL of its name refuses unless it is proven
+  another's (`_whose`): no `jbrd` box (a TIFF's master), or the last line of its
+  name in the list beside it is the MD5 of another JPEG of that name that is there
+  now, AND the list's `.jxl-md5` line is this JXL's own MD5 (a JXL that replaced
+  another may have no line yet). The first v0.10.0 refused by name whatever the
+  list said: camera JPEGs packed beside the originals then kept a whole event
+  unmarked, with an untrue reason.
+- Proven another's in the mirrored place still refuses, as before v0.10.0
+  (`archive_unclear`, "its place is taken").
+- `archived` by name only while nothing speaks against it: a list that names an
+  unknown MD5, or another JPEG of the name without a list, is `archive_unclear`.
 - Every line of a `checksums.md5` counts, not only the last one of a name.
 - The two codes stay `archived` and `archive_unclear`: the window knows them.
+- Not kept between two looks: the folders' listings. NTFS moves a folder's time
+  with every new name, but FAT, shares and two changes in one tick do not show it.
+- ExifTool is bound to a job object (`_end_with_us`): with -stay_open it does not
+  end when its input does, and a killed run left one each time. It only ever
+  writes temporary copies; the rename is ours.
 - Not seen: an archive outside the `_EXPORT` in a folder that only a list of jobs
   names, when it is not above the JPEG.
 
@@ -266,7 +279,7 @@ The round after jxl-photo's I/O round of 14/11. Report
   only; reading their data ahead was not tried for the planning.
 
 ## State (25/12/2026)
-- v0.10.0 (packed JPEGs): 727 tests; the new ones in `tests/test_packed_jpegs.py`.
+- v0.10.0 (packed JPEGs): 763 tests; the new ones in `tests/test_packed_jpegs.py`.
   Not released.
 
 ## State (23/12/2026)

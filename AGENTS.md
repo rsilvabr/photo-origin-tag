@@ -20,6 +20,22 @@ README.md (use).
   `.py` there. Never overwrite or delete `_LOCAL`'s `overrides.csv` or
   `Logs\`. Only when no tagger is running.
 
+## Decisions taken (25/12/2026, v0.10.0, packed JPEGs)
+The state table is `tests/test_packed_jpegs.py`: change it first, then the code.
+- `archived` is asked for a JPG_only JPEG about to be written, in the plan (one
+  listing per `_EXPORT`) and anew at the start of the write and before every try
+  of the rename. `archive_folders` holds the places of jxl-photo's nine modes; a
+  test asks jxl-photo itself (`resolve_output_transcode`) for them, so a new mode
+  or folder name there turns it red.
+- A JXL of the name at one of those places refuses whatever it holds and whatever
+  the list says. In any other folder of the `_EXPORT` it refuses unless it is
+  proven another's: no `jbrd` box (a TIFF's master), or its list names the MD5 of
+  another JPEG of that name that is there now. Unknown = left alone.
+- Every line of a `checksums.md5` counts, not only the last one of a name.
+- The two codes stay `archived` and `archive_unclear`: the window knows them.
+- Not seen: an archive outside the `_EXPORT` in a folder that only a list of jobs
+  names, when it is not above the JPEG.
+
 ## Decisions taken (23/12/2026, v0.9.0, the R1 round)
 Plan, state table and trials: `AI_tools/261223_R1_plan.md`; what differs from it:
 `AI_tools/261223_R1_coder_report.md`. The state table is `tests/test_r1_states.py`:
@@ -110,7 +126,7 @@ this one holds.
   `_EXPORT\JPG_only` = no TIFF possible, accepted (section 7).
 - (09/11) JPEGs below `_EXPORT\JPG_only` get the XPComment only, never XMP or
   a `jxlphoto-*` token, and only BEFORE their archive exists in
-  `_EXPORT\JXL_jpeg` (`jpg_archive_path`; tagging later would break the match
+  `_EXPORT\JXL_jpeg` (since v0.10.0: anywhere, `archived`; tagging later would break the match
   with what the archive gives back). `write_item` checks every byte outside
   the Exif segment (`jpeg_fingerprint`). A missing RAW signal proves nothing
   in a JPEG export (the WEB recipe drops `XMP-crd`): a NEF+JPEG pair without
@@ -248,6 +264,10 @@ The round after jxl-photo's I/O round of 14/11. Report
   changes the walk is 51 s cold, and the antivirus wait overlaps exiftool's
   work (see the decisions of 15/11). The `OPEN_AHEAD` thread opens files
   only; reading their data ahead was not tried for the planning.
+
+## State (25/12/2026)
+- v0.10.0 (packed JPEGs): 727 tests; the new ones in `tests/test_packed_jpegs.py`.
+  Not released.
 
 ## State (23/12/2026)
 - v0.9.0 (R1): 611 tests, Python 3.12 to 3.15; new ones in `tests/test_r1_*.py`

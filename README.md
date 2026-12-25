@@ -143,7 +143,7 @@ python photo_origin_tag.py "D:\Photos\2025\250412_Park"
 ```
 
 ```
-photo-origin-tag 0.9.0 | exiftool 13.59 | SIMULATION | overrides: 0 (...\overrides.csv)
+photo-origin-tag 0.10.0 | exiftool 13.59 | SIMULATION | overrides: 0 (...\overrides.csv)
   finding exports ...
   4 export(s) below _EXPORT
   reading exports: 4/4  0:00 elapsed, ~0:00 left
@@ -237,7 +237,11 @@ D:\Photos\2019\190801_Trip,raw,everything here was shot RAW only
 Some photos can no longer be exported as a TIFF (the edit was lost; only the old JPEG export is left). If you keep those in `_EXPORT\JPG_only` (loose or in subfolders), the same run tags them, with the comment only: no XMP, no `jxlphoto-origin`.
 
 - Every byte outside the JPEG's Exif segment (the image, XMP, ICC, anything after the image) is checked unchanged before the copy replaces it. In a JPEG straight from a camera or phone the Exif segment can be laid out anew: every tag is compared, but empty space goes and the maker note's bytes can change. A JPEG with no Exif at all gets a new one, with the four tags the format requires (`XResolution`, `YResolution`, `ResolutionUnit`, `YCbCrPositioning`); in a JPEG that already has Exif, a change to any of them is an error.
-- **Tag them before you archive them.** A JPEG that already has a lossless JXL archive in `_EXPORT\JXL_jpeg` (jxl-photo's "JPG ONLY" archive) is refused: tagging it would make it differ from what that archive gives back. It is refused too when the tool cannot look into the archive folder. The summary says how many `JPG_only` JPEGs are still in review.
+- **Tag them before you archive them.** A JPEG that jxl-photo has already packed into a JXL is refused: tagging it would make it differ from what that JXL gives back, and jxl-photo would not take the changed one in its place. It counts as packed (`archived`) when
+  - a JXL of its name (any letter case) is in a folder where one of jxl-photo's modes puts it: `_EXPORT\JXL_jpeg` with the subfolders or flat, beside the JPEG, in `converted_jxl`, in any folder above it, and so on;
+  - or its MD5 stands in a `checksums.md5` in one of those folders or anywhere in the `_EXPORT`. This finds a JPEG that was renamed since.
+- **It is left alone, too, when that cannot be told** (`archive_unclear`): a folder or a `checksums.md5` that cannot be read, or a JXL of its name in some other folder of the `_EXPORT` that holds a packed JPEG. With two JPEGs of one name in different subfolders, the one that is not packed is still tagged if the `checksums.md5` beside the JXL says that it is the other one's. An archive that you keep outside the `_EXPORT`, in a folder of its own, is not seen: tag before you pack.
+- The report names the JXL or the list that was found. The summary says how many `JPG_only` JPEGs are still in review.
 - A NEF+JPEG pair follows the same rule as a TIFF export: without the NEF's trace, a Green label is needed (web recipes often strip the trace, and sometimes all the EXIF).
 
 ## Every option
@@ -257,7 +261,7 @@ python photo_origin_tag.py ROOT [ROOT ...] [options]
 | `--max-rewrites <n>` | with `--apply`, write nothing (exit 4) when more than n writes would change tags an earlier run wrote; new exports never count. The report's `reason` says what each one replaces. For unattended runs |
 | `--json <file.json>` | write the plan, or the result, there as well: the rows of the report and more, [for another program](#from-another-program) |
 | `--plan <file.json>` | with `--apply` and instead of `ROOT`: write only what this simulation's `--json` file shows, and only where nothing changed since ([below](#from-another-program)) |
-| `--version` | print `photo-origin-tag 0.9.0` and stop |
+| `--version` | print `photo-origin-tag 0.10.0` and stop |
 
 ## Settings
 
@@ -268,7 +272,8 @@ At the top of `photo_origin_tag.py`, under `SETTINGS (edit here)`. The ones you 
 | `EXPORT_FOLDER` | `_EXPORT` | the export folder's name (any case) |
 | `EXPORT_EXTS` | `.tif`, `.tiff` | which exports are tagged |
 | `SKIP_DIRS` | `$RECYCLE.BIN`, `System Volume Information`, `CaptureOne` | folders never entered, at any depth (any case). `CaptureOne` is Capture One's own folder (settings and cache, never an export) |
-| `JPG_ONLY_FOLDER` / `JPG_ARCHIVE_FOLDER` | `JPG_only` / `JXL_jpeg` | the JPEG-only exports and their archives |
+| `JPG_ONLY_FOLDER` | `JPG_only` | the JPEG-only exports |
+| `JPG_ARCHIVE_FOLDER` / `JPG_ARCHIVE_SUBFOLDER` / `JPG_ARCHIVE_WORDS` | `JXL_jpeg` / `converted_jxl` / `JPEG`, `JXL` | where jxl-photo puts their archives. Change them here if you changed them there |
 | `RAW_EXTS` / `HEIF_EXTS` | 22 RAW extensions / `.heic`, `.heif`, `.hif` | what counts as a RAW, or a HEIF, beside the export |
 | `LABEL_RAW` / `LABEL_NOT_RAW` | `Blue` / `Green` | the Capture One labels |
 | `TRIO_BLUE_IS_RAW` | `False` | the `--trio-blue-raw` rule, on for every run |
@@ -347,13 +352,14 @@ python pastas_exportar_tiff.py --no-web   # scan + the .md list only
 python -m pytest tests -q
 ```
 
-611 tests, with the real ExifTool (they are skipped without it); about two minutes with `pytest-xdist` and `-n 6`. Every file test runs in a folder with Japanese, `[ ]`, a space and `%` in its name; the main fixtures run a second time without the `%`. Every rule of [How it decides](#how-it-decides), every refusal, the re-run, the rollback when a check fails, compressed and uncompressed TIFFs, a run that is killed or stopped in the middle of a write, and what another program does to a photo meanwhile. One end-to-end test runs jxl-photo's encoder on a tagged export when a jxl-photo checkout sits beside this repo (skipped otherwise).
+727 tests, with the real ExifTool (they are skipped without it); about two minutes with `pytest-xdist` and `-n 6`. Every file test runs in a folder with Japanese, `[ ]`, a space and `%` in its name; the main fixtures run a second time without the `%`. Every rule of [How it decides](#how-it-decides), every refusal, the re-run, the rollback when a check fails, compressed and uncompressed TIFFs, a run that is killed or stopped in the middle of a write, and what another program does to a photo meanwhile. One end-to-end test runs jxl-photo's encoder on a tagged export when a jxl-photo checkout sits beside this repo (skipped otherwise).
 
 ## Changelog
 
 | Version | Date | What it added |
 |---|---|---|
-| **v0.9.0** | 2026-12-23 | You can go on working during a run: an export or an original that changed since the tool first read it is left alone and listed. What cannot be read or looked at (a JPEG open elsewhere, an archive folder, a folder Windows refuses, a damaged XMP) no longer counts as "is not there". Stricter: a RAW + HEIF pair needs a Blue label, and an export with a NEF's trace but only a JPEG beside it goes to review; a line of `overrides.csv` that points nowhere stops the run. Temporary copies end in `.tmp`; exports of three pages and more are tagged; Python 3.14 and 3.15. For other programs: `--json`, `--apply --plan`, `--version`, `PHOTO_ORIGIN_TAG_EXIFTOOL` |
+| **v0.10.0** | 2026-12-25 | A JPEG of `JPG_only` that is packed already is recognised wherever jxl-photo put its JXL, not only at the mirrored place in `JXL_jpeg`, and by its MD5 in `checksums.md5`. It is left as it is, and the report names what was found |
+| v0.9.0 | 2026-12-23 | You can go on working during a run: an export or an original that changed since the tool first read it is left alone and listed. What cannot be read or looked at (a JPEG open elsewhere, an archive folder, a folder Windows refuses, a damaged XMP) no longer counts as "is not there". Stricter: a RAW + HEIF pair needs a Blue label, and an export with a NEF's trace but only a JPEG beside it goes to review; a line of `overrides.csv` that points nowhere stops the run. Temporary copies end in `.tmp`; exports of three pages and more are tagged; Python 3.14 and 3.15. For other programs: `--json`, `--apply --plan`, `--version`, `PHOTO_ORIGIN_TAG_EXIFTOOL` |
 | v0.8.0 | 2026-11-15 | Faster runs on a cold disk: the walk never enters Capture One's own folders (`CaptureOne`: settings and cache, never an export), and the planning opens each file ahead of ExifTool so an on-access antivirus scan overlaps ExifTool's work (`OPEN_AHEAD`). Same tags written, same reports |
 | v0.7.0 | 2026-11-12 | Fixes from a review: a whole drive as the root (recycle bin skipped, names filtered before any path is made); exit 2 without a working ExifTool, for a missing `--overrides` file and while another `--apply` runs (lock); a report that cannot be written goes to `Logs\` instead of aborting the run; `--max-rewrites` (exit 4); the reason names the warning that kept a profile out; plain progress lines in a log; the checklist scans every year folder from `YEARS_FROM` on, and serves its page only to this machine |
 | v0.6.0 | 2026-11-11 | `--trio-blue-raw`: a Blue RAW+JPEG+TIFF trio can count as RAW |

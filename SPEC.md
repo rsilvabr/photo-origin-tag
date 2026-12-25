@@ -1,4 +1,4 @@
-# photo-origin-tag: especificação (07/11/2026; atualizada em 23/12/2026, v0.9.0)
+# photo-origin-tag: especificação (07/11/2026; atualizada em 25/12/2026, v0.10.0)
 
 Carimba nos TIFFs exportados pelo Capture One **de onde a foto veio**
 (RAW, JPEG, TIFF 8-bit ou TIFF 16-bit), antes do jxl-photo transformá-los em
@@ -230,6 +230,13 @@ Fotos sem TIFF possível. Só o `XPComment`, sem XMP e sem `jxlphoto-origin`.
 
 - Tem que rodar ANTES do preset JPG ONLY: depois do archive, o JPEG é recusado,
   porque mudaria em relação ao que o JXL devolve.
+- (25/12, v0.10.0) "Já tem archive" = um JXL com o nome dele em qualquer pasta
+  onde um dos modos do jxl-photo o põe (0 a 8, plano ou espelhado), ou o MD5
+  dele num `checksums.md5` dessas pastas ou de qualquer lugar do `_EXPORT`. Até
+  a v0.9.0 só o lugar espelhado contava, e um JPEG de subpasta empacotado plano
+  era marcado; o Sync então o recusava para sempre. Se não dá para saber (pasta
+  ou lista ilegível, JXL do mesmo nome em outra pasta do `_EXPORT` que guarda um
+  JPEG e que a lista não diz ser de outro) → recusa também (`archive_unclear`).
 - A escrita confere que todo byte fora do segmento Exif continua igual.
 - JPEG sem nenhum Exif (o recipe WEB às vezes tira tudo): o exiftool cria o
   IFD0 com `XResolution`, `YResolution`, `ResolutionUnit` e

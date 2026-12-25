@@ -14,8 +14,8 @@ What is written (see SPEC.md):
 
 A JPEG export below _EXPORT\\JPG_only (no TIFF of it can be made) gets the
 XPComment and nothing else: no XMP, every other JPEG segment byte-identical.
-Once it has an archive in _EXPORT\\JXL_jpeg it is refused, because tagging it
-would make the JPEG differ from what that archive gives back.
+Once it is archived in a JXL, wherever jxl-photo put that, it is refused: tagging
+it would make the JPEG differ from what that archive gives back.
 
 The default run is a simulation; --apply writes. A file is only rewritten
 through a temporary copy next to it, written by exiftool and checked (image
@@ -40,6 +40,7 @@ import sys
 import threading
 import time
 import traceback
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
@@ -58,7 +59,13 @@ EXPORT_EXTS = (".tif", ".tiff")
 # (cold walk 68 s -> 48 s, measured 2026-11-15).
 SKIP_DIRS = ("$RECYCLE.BIN", "System Volume Information", "CaptureOne")
 JPG_ONLY_FOLDER = "JPG_only"         # <base>\_EXPORT\JPG_only: JPEG exports (no TIFF possible)
-JPG_ARCHIVE_FOLDER = "JXL_jpeg"      # their lossless archives, mirroring the subfolders
+# Where jxl-photo puts the lossless archives of those (archive_folders): its
+# folder of modes 5, 6 and 7, the one of modes 1 and 3, the word that mode 4
+# swaps in a folder's name, and the list of the MD5 of each JPEG it packed.
+JPG_ARCHIVE_FOLDER = "JXL_jpeg"
+JPG_ARCHIVE_SUBFOLDER = "converted_jxl"
+JPG_ARCHIVE_WORDS = ("JPEG", "JXL")
+CHECKSUMS_FILE = "checksums.md5"
 RAW_EXTS = (".nef", ".nrw", ".orf", ".cr2", ".cr3", ".crw", ".arw", ".srf",
             ".sr2", ".dng", ".raf", ".rw2", ".pef", ".srw", ".x3f", ".3fr",
             ".iiq", ".erf", ".kdc", ".dcr", ".mrw", ".mos")
@@ -630,12 +637,6 @@ def is_jpg_only_export(path: Path) -> bool:
     below = _below_export(path)
     return (path.suffix.lower() in JPEG_EXTS and bool(below)
             and below[0].casefold() == JPG_ONLY_FOLDER.casefold())
-
-
-def jpg_archive_path(path: Path) -> Path:
-    """Where the lossless archive of a JPG_only export lands."""
-    return (export_base(path) / EXPORT_FOLDER / JPG_ARCHIVE_FOLDER
-            / Path(*_below_export(path)[1:], path.stem + ".jxl"))
 
 
 def _walk(root: Path, problems=None):
@@ -1214,34 +1215,239 @@ class Item:
     big: bool = False         # a BigTIFF
 
 
-def archive_state(export: Path) -> str:
-    """Is there an archive of this JPG_only JPEG? "there", "absent", or
-    "unclear" when Windows does not let it be looked at."""
-    path = jpg_archive_path(export)
+# ---------------------------------------------------------------------------
+# Is a JPG_only JPEG packed already?
+# ---------------------------------------------------------------------------
+def _name(s: str) -> str:
+    """A file name to compare: any letter case, accents in one piece or two."""
+    return unicodedata.normalize("NFC", s).casefold()
+
+
+def archive_folders(folder: Path) -> list:
+    """Every folder where jxl-photo puts the JXL of a JPEG that is in `folder`,
+    by its modes (its docs/modes.md)."""
+    old, new = JPG_ARCHIVE_WORDS
+    swapped = re.sub(rf"(?i)(?<![^_\- ]){re.escape(old)}(?![^_\- ])", new, folder.name, count=1)
+    if swapped == folder.name:
+        swapped += "_" + new
+    out = [folder, *folder.parents,                        # 0 and 8; 2: the folder it was given
+           folder / JPG_ARCHIVE_SUBFOLDER,                 # 1 and 3
+           folder.parent / swapped,                        # 4
+           folder.parent / JPG_ARCHIVE_FOLDER]             # 5
+    # 6 and 7: below a folder that is named like the export folder (jxl-photo
+    # takes Lightroom_Export too), without the first folder under it. Flat, or
+    # half flat, when a list of jobs names JPG_only's subfolders one by one
+    marker = EXPORT_FOLDER.strip("_").casefold()
+    for i, part in enumerate(folder.parts):
+        if marker in part.casefold():
+            to = Path(*folder.parts[:i + 1], JPG_ARCHIVE_FOLDER)
+            out += [to, *(to := to / sub for sub in folder.parts[i + 2:])]
+    return list(dict.fromkeys(out))
+
+
+def _listed(path):
+    """is_there of the name itself, wherever a link of that name leads."""
+    try:
+        os.lstat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+
+
+def _folder_there(path: Path):
+    """is_there, but a link on the way whose disk is away answers "not found"
+    too: False only when the first name that is listed leads somewhere."""
     there = is_there(path)
     if there is not False:
-        return "there" if there else "unclear"
-    # a link whose disk is away answers "not found" too: absent only when no
-    # name on the way there is one that is listed and leads nowhere
-    top = export_base(export) / EXPORT_FOLDER
-    while path != top:
+        return there
+    while (listed := _listed(path)) is False and path != path.parent:
+        path = path.parent
+    return False if listed and is_there(path) else None
+
+
+class Tree:
+    """The JXLs, JPEGs and checksum lists in an _EXPORT, at any depth."""
+
+    def __init__(self, top: Path):
+        self.jxls, self.jpegs = {}, {}            # {_name(stem): [path]}
+        self.sums = {}                            # {path: _sums of it, once it was read}
+        self.unclear = ""                         # what could not be looked into
+        skip = {n.casefold() for n in SKIP_DIRS}
+        todo, linked = [str(top)], {_key(os.path.realpath(top))}
+        while todo:
+            folder = todo.pop()
+            try:
+                with os.scandir(folder) as entries:
+                    for e in entries:
+                        self._add(e, todo, linked, skip)
+            except OSError:
+                self.unclear = self.unclear or folder
+
+    def _add(self, e, todo, linked, skip):
+        stem, ext = os.path.splitext(e.name)
+        if e.is_dir():                            # a link or a junction to one, too
+            if e.name[-1] in ". ":                # Windows would open the one without it
+                self.unclear = self.unclear or e.path
+            elif e.name.casefold() not in skip:
+                if e.is_symlink() or e.is_junction():
+                    real = _key(os.path.realpath(e.path))
+                    if real in linked:
+                        return
+                    linked.add(real)
+                todo.append(e.path)
+        elif ext.lower() == ".jxl":
+            self.jxls.setdefault(_name(stem), []).append(e.path)
+        elif ext.lower() in JPEG_EXTS:
+            self.jpegs.setdefault(_name(stem), []).append(e.path)
+        elif e.name.casefold() == CHECKSUMS_FILE:
+            self.sums[e.path] = None
+        elif e.is_symlink() and is_there(e.path) is not True:
+            self.unclear = self.unclear or e.path
+
+
+_read_cache = {}                                  # {(what, path): (size and date, answer)}
+
+
+def _read_once(what, path):
+    """what(path), read again only when the file has another size or date."""
+    st = os.stat(path)
+    was = _read_cache.get((what, str(path)))
+    if was is None or was[0] != (st.st_size, st.st_mtime_ns):
+        was = _read_cache[what, str(path)] = (st.st_size, st.st_mtime_ns), what(path)
+    return was[1]
+
+
+def _md5(path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "md5").hexdigest()
+
+
+def _sums(path) -> dict:
+    """{MD5: the names it stands beside} of a checksum list, every line that
+    ever was in it. More is taken for an MD5 than is one: that does no harm."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if b"\0" in data:
+        raise OSError("not a list of checksums")   # UTF-16, or what a power cut left
+    out = {}
+    for line in data.decode("utf-8", "replace").splitlines():
+        for m in re.finditer(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", line, re.I):
+            out.setdefault(m[0].lower(), set()).add(_name(line[m.end():].strip(" \t*")))
+    return out
+
+
+def _holds_a_jpeg(path):
+    """True when the JXL can give a JPEG back (it has a jbrd box), False when it
+    was made of a picture, None when that cannot be told."""
+    try:
+        with open(path, "rb") as f:
+            if (head := f.read(12))[:2] == b"\xff\x0a":
+                return False                       # only the picture, no boxes
+            if head != b"\0\0\0\x0cJXL \r\n\x87\n":
+                return None
+            end = os.fstat(f.fileno()).st_size
+            while f.tell() < end:
+                at, head = f.tell(), f.read(8)
+                size = int.from_bytes(head[:4], "big")
+                if head[4:] == b"jbrd":
+                    return True
+                if size == 1:
+                    size = int.from_bytes(f.read(8), "big")
+                elif size == 0 and len(head) == 8:
+                    return False                   # the last box
+                if size < 8 or at + size > end:
+                    return None
+                f.seek(at + size)
+            return False
+    except OSError:
+        return None
+
+
+def archived(export: Path, trees=None):
+    """None for a JPG_only JPEG that jxl-photo has not packed, else a Stop that
+    says why not to write into it: "archived" when a JXL of its name is where one
+    of the modes puts it, or its MD5 is in a checksum list there or anywhere in
+    the _EXPORT; "archive_unclear" when that cannot be told. `trees` keeps what
+    was listed, for a whole plan; a write looks anew."""
+    trees = {} if trees is None else trees
+    top = Path(*export.parts[:-1 - len(_below_export(export))])
+    if top not in trees:
+        trees[top] = Tree(top)
+    if export.parent not in trees:
+        trees[export.parent] = _places(export.parent, top)
+    tree, (places, outside, away) = trees[top], trees[export.parent]
+    unclear = away or tree.unclear
+    same = tree.jxls.get(_name(export.stem), [])
+    found = [p for p in same if _key(os.path.dirname(p)) in places]
+    sums = dict(tree.sums)
+    for folder in outside:
+        for p in (folder / (export.stem + ".jxl"), folder / CHECKSUMS_FILE):
+            listed = _listed(p)
+            if listed is None:
+                unclear = unclear or str(p)
+            elif listed and p.name == CHECKSUMS_FILE:
+                sums[str(p)] = None
+            elif listed:
+                found.append(str(p))
+    differ = "tagging would make the JPEG differ from what its JXL gives back"
+    if found:
+        return Stop("archived", f"already archived: a JXL of its name is in "
+                                f"{os.path.dirname(found[0])}; {differ}")
+    for p in sums:
         try:
-            os.lstat(path)
-        except (FileNotFoundError, NotADirectoryError):
-            path = path.parent
-            continue
+            if sums[p] is None:
+                sums[p] = _read_once(_sums, p)
+                if p in tree.sums:
+                    tree.sums[p] = sums[p]
         except OSError:
-            return "unclear"
-        return "absent" if is_there(path) else "unclear"
-    return "absent"
+            unclear, sums[p] = unclear or p, {}
+    try:
+        mine = _read_once(_md5, export) if any(sums.values()) else ""
+    except OSError:
+        unclear, mine = unclear or str(export), ""
+    for p, md5s in sums.items():
+        if mine in md5s:
+            return Stop("archived", f"already archived: its MD5 is in {p}; {differ}")
+    if unclear:
+        return Stop("archive_unclear", f"cannot tell whether it is archived: {unclear} "
+                                       f"cannot be looked into")
+    for p in same:
+        if not _of_another(p, export, tree, sums):
+            return Stop("archive_unclear", f"cannot tell whether it is archived: {p} "
+                                           f"may be its JXL")
+    return None
 
 
-_ARCHIVE_REFUSALS = {
-    "there": ("archived", (f"already archived in {JPG_ARCHIVE_FOLDER}: tagging would "
-                           f"make the JPEG differ from what its JXL gives back")),
-    "unclear": ("archive_unclear", (f"cannot tell whether it is archived: "
-                                    f"{JPG_ARCHIVE_FOLDER} cannot be looked into")),
-}
+def _places(folder: Path, top: Path):
+    """(the keys of the archive_folders of a JPEG in `folder`, those of them that
+    are there and not below `top`, one that cannot be looked at or "")."""
+    folders = archive_folders(folder)
+    real = Path(os.path.realpath(folder))         # jxl-photo may have been given that one
+    folders += [p for p in archive_folders(real) if p not in folders]
+    there = {p: _folder_there(p) for p in folders if p != top and top not in p.parents}
+    return ({_key(p) for p in folders}, [p for p in there if there[p]],
+            next((str(p) for p in there if there[p] is None), ""))
+
+
+def _of_another(jxl: str, export: Path, tree: Tree, sums: dict) -> bool:
+    """A JXL of the JPEG's name in a folder that no mode gives it is not its own
+    when it holds no JPEG (a TIFF's master), or when the list beside it names the
+    MD5 of another JPEG of this name that is still there."""
+    if _holds_a_jpeg(jxl) is False:
+        return True
+    try:
+        for p in tree.jpegs.get(_name(export.stem), []):
+            for s, md5s in sums.items():
+                if (os.path.dirname(s) == os.path.dirname(jxl) and _key(p) != _key(export)
+                        and _name(os.path.basename(jxl)) in md5s.get(_read_once(_md5, p), ())):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
 _WARNING = re.compile(r"ExifTool:(?:Copy\d+:)?Warning")
 
 
@@ -1259,10 +1465,11 @@ def metadata_problem(entry) -> str:
     return ""
 
 
-def plan_item(it: Item, meta: dict, overridden: bool):
+def plan_item(it: Item, meta: dict, overridden: bool, trees=None):
     """Fill it.action and what to write, from the export's current tags.
     it.profile (set by the caller) is the original's colour profile, or None
-    when it was not read (RAW, or the original is unreadable)."""
+    when it was not read (RAW, or the original is unreadable). `trees`: see
+    archived."""
     d = it.decision
     rel = _as_list(meta.get("XMP-dc:Relation"))
     # JSON turns a comment that looks like a number or a yes/no into one: 0, 0.0
@@ -1328,9 +1535,8 @@ def plan_item(it: Item, meta: dict, overridden: bool):
     unread = metadata_problem(meta)
     if it.comment is None and it.relation_add is None and not it.relation_remove:
         it.action, it.reason = "ok", "already tagged"
-    elif jpeg_export and (archive := archive_state(it.path)) != "absent":
-        it.action = "refuse"
-        it.code, it.reason = _ARCHIVE_REFUSALS[archive]
+    elif jpeg_export and (stop := archived(it.path, trees)):
+        it.action, it.code, it.reason = "refuse", stop.code, str(stop)
     elif unread:
         it.action, it.code = "refuse", "xmp"
         it.reason = f"its metadata cannot be read whole: {unread}"
@@ -1469,8 +1675,8 @@ def check_unchanged(it: Item):
     if beside is None or beside != it.beside:
         raise Stop("originals_changed", "the originals changed while this run was "
                                         "going: nothing was written, run again")
-    if is_jpg_only_export(it.path) and (archive := archive_state(it.path)) != "absent":
-        raise Stop(*_ARCHIVE_REFUSALS[archive])
+    if is_jpg_only_export(it.path) and (stop := archived(it.path)):
+        raise stop
     try:
         now = look(it.path)
     except FileNotFoundError:
@@ -1705,6 +1911,7 @@ def _opens(path) -> bool:
 
 def build_items(exports, overrides, trio_blue_raw=TRIO_BLUE_IS_RAW):
     _sib_cache.clear()                    # what an earlier run listed is old
+    _read_cache.clear()
     # before the first read: what is written later rests on what is read from here on
     looks, gone = {}, set()
     for x in exports:
@@ -1795,10 +2002,11 @@ def build_items(exports, overrides, trio_blue_raw=TRIO_BLUE_IS_RAW):
         orig_meta.update(read_tags(list(jpgs.values()), PROFILE_TAGS,
                                    extra=["-fast2"],
                                    progress=Progress("reading original JPEGs")))
+    trees = {}
     for it, m, ov, src in decided:
         if src is not None:
             it.profile = profile_label(orig_meta.get(_key(src)))
-        plan_item(it, m, ov is not None)
+        plan_item(it, m, ov is not None, trees)
         # no answer at all = exiftool could not open it, even if it is free again now
         if it.action == "write" and src is not None and (
                 orig_meta.get(_key(src)) is None or not _opens(src)):

@@ -1,6 +1,7 @@
 """JPEG exports in _EXPORT\\JPG_only: the comment and nothing else. Hostile
 folder and the real exiftool / cjxl / djxl, as in test_photo_origin_tag.py."""
 
+import hashlib
 import shutil
 import subprocess
 
@@ -217,9 +218,13 @@ def test_a_jpeg_already_archived_is_refused(base, tmp_path, sub):
 
 @real
 def test_an_archive_of_another_subfolder_does_not_refuse(base):
+    """As long as its list says that it is the other JPEG's (test_packed_jpegs.py)."""
     touch(base / "DSC_0001.NEF")
     p = jpg_only(base, sub="C1_Export_WEB")
-    touch(base / "_EXPORT" / pot.JPG_ARCHIVE_FOLDER / "AdobeRGB" / f"{p.stem}.jxl")
+    other = make_jpeg(base / "_EXPORT" / "JPG_only" / "AdobeRGB" / p.name)
+    archive = touch(base / "_EXPORT" / pot.JPG_ARCHIVE_FOLDER / "AdobeRGB" / f"{p.stem}.jxl")
+    (archive.parent / pot.CHECKSUMS_FILE).write_text(
+        f"{hashlib.md5(other.read_bytes()).hexdigest()}  {archive.name}\n", encoding="utf-8")
     assert run(base, "--apply") == 0
     assert tags(p)[1] == "Source: RAW"
 

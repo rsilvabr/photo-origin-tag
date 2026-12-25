@@ -447,7 +447,6 @@ def test_the_words_for_the_reasons_do_not_change():
     used |= set(re.findall(r'it\.action, it\.code(?:, it\.reason)? = "\w+", "(\w+)"', text))
     used |= set(re.findall(r'(?:Stop|review)\(\s*"(\w+)"', text))
     used |= set(re.findall(r'\bcode="(\w+)"', text))
-    used |= set(re.findall(r'": \("(\w+)", \(f"', text))          # _ARCHIVE_REFUSALS
     assert used == CODES
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     assert [c for c in CODES if f"`{c}`" not in readme] == []

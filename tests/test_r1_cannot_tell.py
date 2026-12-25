@@ -296,9 +296,9 @@ def test_an_archive_folder_on_a_disk_that_is_away(base, tmp_path):
     away = tmp_path / "away"
     away.mkdir()
     junction(a, away)
-    assert pot.archive_state(p) == "absent"
+    assert pot.archived(p) is None
     away.rmdir()
-    assert pot.archive_state(p) == "unclear"
+    assert pot.archived(p).code == "archive_unclear"
     assert run(p, "--apply") == 0
     assert "cannot tell" in row(tmp_path, p)["reason"] and tags(p) == ([], None)
 

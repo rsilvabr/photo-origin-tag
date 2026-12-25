@@ -224,7 +224,9 @@ def test_an_archive_of_another_subfolder_does_not_refuse(base):
     other = make_jpeg(base / "_EXPORT" / "JPG_only" / "AdobeRGB" / p.name)
     archive = touch(base / "_EXPORT" / pot.JPG_ARCHIVE_FOLDER / "AdobeRGB" / f"{p.stem}.jxl")
     (archive.parent / pot.CHECKSUMS_FILE).write_text(
-        f"{hashlib.md5(other.read_bytes()).hexdigest()}  {archive.name}\n", encoding="utf-8")
+        f"{hashlib.md5(other.read_bytes()).hexdigest()}  {archive.name}\n"
+        f"{hashlib.md5(archive.read_bytes()).hexdigest()}  {archive.name}.jxl-md5\n",
+        encoding="utf-8")
     assert run(base, "--apply") == 0
     assert tags(p)[1] == "Source: RAW"
 

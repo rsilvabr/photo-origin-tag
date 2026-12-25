@@ -409,6 +409,12 @@ def big(tmp_path, hostile):  # noqa: F811
     return base, out
 
 
+def is_exiftool(pid):
+    r = subprocess.run(["tasklist", "/NH", "/FI", f"PID eq {pid}"], capture_output=True,
+                       check=True)
+    return b"exiftool" in r.stdout.lower() or b"perl" in r.stdout.lower()
+
+
 def start(tmp_path, base, *args, more=""):
     pids = tmp_path / "pids"
     pids.mkdir()
@@ -427,8 +433,8 @@ def test_a_killed_run_leaves_whole_exports_and_the_next_one_cleans_up(big, tmp_p
     p, pids = start(tmp_path, base, "--workers", str(workers), more=(
         "import time\npot.replace_patiently = lambda *a: time.sleep(600)"))
     try:
-        # every exiftool of the run has to be known before the kill, or one is left
-        # behind: the plan's, which writes too with one worker, and one per worker
+        # every exiftool of the run has to be known before the kill: the plan's,
+        # which writes too with one worker, and one per worker
         want = 1 if workers == 1 else 1 + workers
         for _ in itertools.count():
             if p.poll() is not None or (len(os.listdir(pids)) == want and temps_below(base)):
@@ -438,9 +444,13 @@ def test_a_killed_run_leaves_whole_exports_and_the_next_one_cleans_up(big, tmp_p
         p.kill()                                       # our own child
         p.wait()
     finally:
-        time.sleep(1)
-        for pid in os.listdir(pids):           # its exiftool lives on
+        for _ in range(100):                           # Windows ends its exiftools
+            if not (lives := [pid for pid in os.listdir(pids) if is_exiftool(pid)]):
+                break
+            time.sleep(0.1)
+        for pid in lives:
             subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True, check=False)
+    assert lives == []
     left = temps_below(base)
     assert len(left) <= workers and all(n.endswith(".tmp") for n in left)
     for e in exports:

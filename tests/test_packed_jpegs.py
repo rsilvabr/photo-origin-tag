@@ -62,11 +62,15 @@ class Case:
         return p
 
     def line(self, folder, of=None, name=None, form="{0}  {1}\n", head=b""):
-        """checksums.md5 as jxl-photo writes it: the MD5 of the JPEG, the JXL's name."""
+        """checksums.md5 as jxl-photo writes it: the MD5 of the JPEG, the JXL's name;
+        and the JXL's own, when that is there already."""
+        name = name or self.x.stem + ".jxl"
+        jxl = folder / name
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / "checksums.md5", "ab") as f:
-            f.write(head + form.format(md5(of or self.x), name or self.x.stem + ".jxl")
-                    .encode("utf-8"))
+            f.write(head + form.format(md5(of or self.x), name).encode("utf-8"))
+            if jxl.exists():
+                f.write(form.format(md5(jxl), name + ".jxl-md5").encode("utf-8"))
         return folder / "checksums.md5"
 
     def twin(self, sub, name=None):
@@ -92,20 +96,48 @@ def accents(c):
     c.jxl(c.jj, "a_cafe\u0301.jxl")
 
 
-def edited(c):
-    c.line(c.jj)
-    c.jxl(c.jj)
+def accents_above(c):
+    accents(c)
+    (c.jj / "a_cafe\u0301.jxl").rename(c.base.parent / "a_cafe\u0301.jxl")
+
+
+def edited(c, sub=""):
+    c.jxl(c.jj / sub)
+    c.line(c.jj / sub)
     c.x.write_bytes(c.x.read_bytes() + b"\0")
 
 
-def anothers(c, sub="sRGB", keep=True):
-    """The JXL of the JPEG of the same name in JPG_only\\<sub>, with its line."""
-    t = c.twin(sub)
-    c.jxl(c.jj / sub)
-    c.line(c.jj / sub, of=t)
+def anothers(c, to="sRGB", keep=True, line=True, now=PACKED):
+    """The JXL of the JPEG of the same name in JPG_only\\sRGB, with its lines, in
+    JXL_jpeg\\<to>. `now`: what the JXL is since."""
+    t = c.twin("sRGB")
+    c.jxl(c.jj / to)
+    if line:
+        c.line(c.jj / to, of=t)
+    c.jxl(c.jj / to, data=now)
     if not keep:
         t.write_bytes(b"exported again")
         c.root = c.x
+
+
+def original(c, to=None, line=True):
+    """The camera's JPEG is named like the export, packed beside it, and kept."""
+    cam = make_jpeg(c.base / (c.x.stem + ".JPG"))
+    to = to or c.base
+    c.jxl(to)
+    if line:
+        c.line(to, of=cam)
+
+
+def of_raw(c, data):
+    """The original has the export's very name, and a JXL of it lies beside."""
+    touch(c.base / (c.x.stem + ".NEF"))
+    c.jxl(c.base, data=data)
+
+
+def of_the_jpegs(c):
+    """md5sum over the JPEGs, by another program."""
+    (c.x.parent / "checksums.md5").write_text(f"{md5(c.x)} *{c.x.name}\n", encoding="utf-8")
 
 
 def away(c):
@@ -147,6 +179,7 @@ STATES = {
     "mode-1-3": (lambda c: c.jxl(c.x.parent / "converted_jxl"), A),
     "mode-2-jpg-only": (lambda c: c.jxl(c.only), A),
     "mode-2-export": (lambda c: c.jxl(c.ex), A),
+    "mode-2-base-raw": (lambda c: of_raw(c, PACKED), A),
     # (beside the originals its name is the nearest one, and no original: review)
     "mode-2-base": (lambda c: c.jxl(c.base), "no_original"),
     "mode-2-year": (lambda c: c.jxl(c.base.parent), A),
@@ -156,8 +189,14 @@ STATES = {
     # how it is written
     "letter-case": (lambda c: c.jxl(c.ex / "jxl_JPEG", "A_adobergb_V1.JXL"), A),
     "accents": (accents, A),
-    "no-lossless-one": (lambda c: c.jxl(c.jj, data=MASTER), A),
-    "edited-since": (edited, A),
+    "accents-above": (accents_above, A),
+    # it speaks against it, but not enough
+    "edited-since": (edited, U),
+    "edited-mode-6": (lambda c: edited(c, D), U),
+    # it holds no JPEG: not its own, but in its own place nothing is changed
+    "master-flat": (lambda c: c.jxl(c.jj, data=MASTER), NO),
+    "master-base": (lambda c: of_raw(c, MASTER), NO),
+    "master-mode-6": (lambda c: c.jxl(c.jj / D, data=MASTER), U),
     # its MD5
     "renamed-since": (renamed, A),
     "line-only": (lambda c: c.line(c.jj / D), A),
@@ -165,8 +204,18 @@ STATES = {
     "line-year": (lambda c: c.line(c.base.parent, name="z.jxl"), A),
     "line-old": (lambda c: (c.line(c.jj), c.line(c.jj, of=c.twin("s"))), A),
     "line-form": (lambda c: c.line(c.jj, form="{0} *{1}\r\n", head=b"\xef\xbb\xbf"), A),
+    "line-glued": (lambda c: c.line(c.jj, head=b"0123456789abcdef"), A),
+    "line-of-jpegs": (of_the_jpegs, NO),
     # another JPEG of its name
-    "twin-flat": (lambda c: (c.jxl(c.jj), c.line(c.jj, of=c.twin("sRGB"))), A),
+    "original": (original, NO),
+    "original-year": (lambda c: original(c, c.base.parent), NO),
+    "original-no-line": (lambda c: original(c, line=False), U),
+    "twin-flat": (lambda c: anothers(c, ""), NO),
+    "twin-flat-no-line": (lambda c: anothers(c, "", line=False), U),
+    "twin-flat-changed": (lambda c: anothers(c, "", keep=False), U),
+    "twin-flat-replaced": (lambda c: anothers(c, "", now=PACKED + box(b"xml ")), U),
+    "twin-mode-6": (lambda c: anothers(c, D), U),
+    "x-mode-6-twin": (lambda c: (c.twin("sRGB"), c.jxl(c.jj / D)), A),
     "twin-packed": (anothers, NO),
     "twin-changed": (lambda c: anothers(c, keep=False), U),
     "twin-no-line": (lambda c: (c.twin("sRGB"), c.jxl(c.jj / "sRGB")), U),
@@ -214,7 +263,7 @@ def test_the_table_of_packed_jpegs(state, tmp_path, hostile):  # noqa: F811
         assert done["reason"] == shown["reason"] != ""
         assert (c.x.read_bytes(), c.x.stat().st_mtime_ns) == (before, date)
     else:
-        assert tags(c.x) == ([], "Source: RAW")
+        assert tags(c.x)[0] == [] and tags(c.x)[1].startswith("Source: ")
     assert temps_below(c.x.parent) == []
 
 
@@ -225,10 +274,13 @@ def case(tmp_path, hostile):  # noqa: F811
 
 def test_the_reason_names_the_place(case, tmp_path):
     """[old fails]"""
-    case.jxl(case.jj)
-    assert f"already archived: a JXL of its name is in {case.jj};" in \
-        ask(case, tmp_path)[1]["reason"]
-    (case.jj / f"{case.x.stem}.jxl").unlink()
+    j = case.jxl(case.jj)
+    assert f"already archived, by its name: {j};" in ask(case, tmp_path)[1]["reason"]
+    j.unlink()
+    j = case.jxl(case.jj / D, data=MASTER)
+    assert ask(case, tmp_path)[1]["reason"] == (
+        f"its place in JXL_jpeg is taken by a JXL that was not made of it: {j}")
+    j.unlink()
     line = case.line(case.jj)
     assert f"already archived: its MD5 is in {line};" in ask(case, tmp_path)[1]["reason"]
     line.unlink()
@@ -363,3 +415,23 @@ def test_packed_flat_by_jxl_photo_and_then_asked(tmp_path, hostile, sub):  # noq
     assert p.read_bytes() == before
     jxl_photo(tmp_path, *pack)
     assert jxl.read_bytes() == made and pot._holds_a_jpeg(jxl) is True
+
+
+@beside
+@pytest.mark.skipif(not HAVE_CODECS, reason="needs cjxl and djxl")
+@pytest.mark.parametrize("first, mode, where", [
+    ("", "8", ""), ("_EXPORT/JPG_only", "6", "_EXPORT"), ("_EXPORT/JPG_only", "8", "_EXPORT")])
+def test_another_photo_packed_by_jxl_photo(tmp_path, hostile, first, mode, where):  # noqa: F811
+    """The camera's JPEG, or a first version, packed and kept: a new export of the
+    same name is tagged, and what was packed before stays what it was."""
+    base = tmp_path / hostile / "01_Zf"
+    packed = make_jpeg(base / first / "a.jpg", icc=real_icc())
+    if first:
+        touch(base / "a.NEF")
+    jxl_photo(tmp_path, JXL_PHOTO / "jxl_jpeg_transcoder.py", base / where, "--mode", mode,
+              "--force-transcode")
+    assert len(list(base.rglob("*.jxl"))) == 1
+    p = jpg_only(base, "a", sub="sRGB", name="a.jpg", icc=real_icc())
+    before = packed.read_bytes()
+    assert run(base, "--apply") == 0
+    assert tags(p)[1].startswith("Source: ") and packed.read_bytes() == before

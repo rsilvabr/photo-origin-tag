@@ -27,6 +27,7 @@ left alone and listed for review; overrides.csv settles it.
 
 import argparse
 import atexit
+import contextlib
 import csv
 import datetime as _dt
 import hashlib
@@ -310,6 +311,32 @@ def _check_args(args):
             raise ValueError(f"newline in exiftool argument: {a!r}")
 
 
+_job = None
+
+
+def _end_with_us(p):
+    """Windows ends the process `p` when this program is gone, however it went (a
+    kill, a closed console): an exiftool with -stay_open would wait for ever. It
+    only ever writes temporary copies. Where there is no job object, as before."""
+    global _job
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = w.HANDLE
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, w.LPCWSTR]
+    k.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+    k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    if _job is None:                      # its handle is ours alone and never closed
+        _job = k.CreateJobObjectW(None, None) or 0
+        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION: LimitFlags, after two 64-bit times
+        limits = (w.DWORD * (36 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28))()
+        limits[4] = 0x2000                # KILL_ON_JOB_CLOSE
+        k.SetInformationJobObject(_job, 9, limits, ctypes.sizeof(limits))
+    k.AssignProcessToJobObject(_job, int(p._handle))
+
+
 class ExifToolProcess:
     """One `exiftool -stay_open True -@ -` kept for the whole run. Each command
     is sent on stdin as UTF-8 argument lines (the same argfile semantics as
@@ -324,6 +351,8 @@ class ExifToolProcess:
         self.p = subprocess.Popen([exiftool_command(), "-stay_open", "True", "-@", "-"],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE)
+        with contextlib.suppress(Exception):
+            _end_with_us(self.p)
         self.n = 0
         self.out_q, self.err_q = queue.Queue(), queue.Queue()
         for stream, q in ((self.p.stdout, self.out_q), (self.p.stderr, self.err_q)):
@@ -1286,7 +1315,8 @@ class Tree:
                 self.unclear = self.unclear or folder
 
     def _add(self, e, todo, linked, skip):
-        stem, ext = os.path.splitext(e.name)
+        stem, _, ext = e.name.rpartition(".")
+        ext = "." + ext.lower()
         if e.is_dir():                            # a link or a junction to one, too
             if e.name[-1] in ". ":                # Windows would open the one without it
                 self.unclear = self.unclear or e.path
@@ -1297,9 +1327,9 @@ class Tree:
                         return
                     linked.add(real)
                 todo.append(e.path)
-        elif ext.lower() == ".jxl":
+        elif ext == ".jxl":
             self.jxls.setdefault(_name(stem), []).append(e.path)
-        elif ext.lower() in JPEG_EXTS:
+        elif ext in JPEG_EXTS:
             self.jpegs.setdefault(_name(stem), []).append(e.path)
         elif e.name.casefold() == CHECKSUMS_FILE:
             self.sums[e.path] = None
@@ -1324,18 +1354,23 @@ def _md5(path) -> str:
         return hashlib.file_digest(f, "md5").hexdigest()
 
 
-def _sums(path) -> dict:
-    """{MD5: the names it stands beside} of a checksum list, every line that
-    ever was in it. More is taken for an MD5 than is one: that does no harm."""
+def _sums(path):
+    """(MD5s, {name: its last MD5}) of a checksum list. The MD5s of every line that
+    ever was in it: more is taken for one than is, which does no harm. Those of a
+    JPEG's name were not written by jxl-photo, which names the JXL."""
     with open(path, "rb") as f:
         data = f.read()
     if b"\0" in data:
         raise OSError("not a list of checksums")   # UTF-16, or what a power cut left
-    out = {}
+    md5s, last = set(), {}
     for line in data.decode("utf-8", "replace").splitlines():
-        for m in re.finditer(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", line, re.I):
-            out.setdefault(m[0].lower(), set()).add(_name(line[m.end():].strip(" \t*")))
-    return out
+        for m in re.finditer(r"[0-9a-f]{32,}", line, re.I):
+            name = _name(line[m.end():].strip(" \t*"))
+            if not name.endswith(JPEG_EXTS):
+                run = m[0].lower()                 # longer: glued to a line that was cut
+                md5s |= {run[:32], run[-32:]}
+                last[name] = run[-32:]
+    return md5s, last
 
 
 def _holds_a_jpeg(path):
@@ -1367,34 +1402,34 @@ def _holds_a_jpeg(path):
 
 def archived(export: Path, trees=None):
     """None for a JPG_only JPEG that jxl-photo has not packed, else a Stop that
-    says why not to write into it: "archived" when a JXL of its name is where one
-    of the modes puts it, or its MD5 is in a checksum list there or anywhere in
-    the _EXPORT; "archive_unclear" when that cannot be told. `trees` keeps what
-    was listed, for a whole plan; a write looks anew."""
+    says why not to write into it. "archived": its MD5 is in a checksum list where
+    one of the modes puts its JXL or anywhere in the _EXPORT, or a JXL of its name
+    is in such a place and nothing speaks against it. "archive_unclear": something
+    does, or it cannot be told. A JXL that is proven another photo's does not count
+    (_whose). `trees` keeps what was listed, for a whole plan; a write looks anew."""
     trees = {} if trees is None else trees
-    top = Path(*export.parts[:-1 - len(_below_export(export))])
+    below = _below_export(export)
+    top = Path(*export.parts[:-1 - len(below)])
     if top not in trees:
         trees[top] = Tree(top)
     if export.parent not in trees:
         trees[export.parent] = _places(export.parent, top)
     tree, (places, outside, away) = trees[top], trees[export.parent]
     unclear = away or tree.unclear
-    same = tree.jxls.get(_name(export.stem), [])
-    found = [p for p in same if _key(os.path.dirname(p)) in places]
+    jxls = list(tree.jxls.get(_name(export.stem), []))
     sums = dict(tree.sums)
+    forms = {export.stem} if export.stem.isascii() else {
+        export.stem, *(unicodedata.normalize(f, export.stem) for f in ("NFC", "NFD"))}
     for folder in outside:
-        for p in (folder / (export.stem + ".jxl"), folder / CHECKSUMS_FILE):
+        for name in (CHECKSUMS_FILE, *(stem + ".jxl" for stem in forms)):
+            p = str(folder / name)
             listed = _listed(p)
             if listed is None:
-                unclear = unclear or str(p)
-            elif listed and p.name == CHECKSUMS_FILE:
-                sums[str(p)] = None
+                unclear = unclear or p
+            elif listed and name == CHECKSUMS_FILE:
+                sums[p] = None
             elif listed:
-                found.append(str(p))
-    differ = "tagging would make the JPEG differ from what its JXL gives back"
-    if found:
-        return Stop("archived", f"already archived: a JXL of its name is in "
-                                f"{os.path.dirname(found[0])}; {differ}")
+                jxls.append(p)
     for p in sums:
         try:
             if sums[p] is None:
@@ -1402,22 +1437,71 @@ def archived(export: Path, trees=None):
                 if p in tree.sums:
                     tree.sums[p] = sums[p]
         except OSError:
-            unclear, sums[p] = unclear or p, {}
+            unclear, sums[p] = unclear or p, (set(), {})
     try:
-        mine = _read_once(_md5, export) if any(sums.values()) else ""
+        mine = _read_once(_md5, export) if any(md5s for md5s, _ in sums.values()) else ""
     except OSError:
         unclear, mine = unclear or str(export), ""
-    for p, md5s in sums.items():
+    differ = "tagging would make the JPEG differ from what its JXL gives back"
+    for p, (md5s, _) in sums.items():
         if mine in md5s:
             return Stop("archived", f"already archived: its MD5 is in {p}; {differ}")
+    maybe = ""
+    if jxls:
+        own = _key(top.joinpath(JPG_ARCHIVE_FOLDER, *below[1:]))
+        jxls.sort(key=lambda p: _key(os.path.dirname(p)) != own)      # its own place first
+        others = _others(export, top, tree, jxls)
+        lists = {_key(os.path.dirname(p)): last for p, (_, last) in sums.items()}
+    for p in jxls:
+        folder = _key(os.path.dirname(p))
+        whose = _whose(p, lists.get(folder, {}), others)
+        if whose == "another" and folder == own:
+            # as before v0.10.0: jxl-photo would not put the JPEG's own there
+            return Stop("archive_unclear", f"its place in {JPG_ARCHIVE_FOLDER} is taken by "
+                                           f"a JXL that was not made of it: {p}")
+        if whose == "" and folder in places and (folder == own or not others):
+            return Stop("archived", f"already archived, by its name: {p}; {differ}")
+        if whose != "another":
+            maybe = maybe or p
+    if maybe:
+        return Stop("archive_unclear", f"cannot tell whether it is archived: {maybe} "
+                                       f"may be its JXL")
     if unclear:
         return Stop("archive_unclear", f"cannot tell whether it is archived: {unclear} "
                                        f"cannot be looked into")
-    for p in same:
-        if not _of_another(p, export, tree, sums):
-            return Stop("archive_unclear", f"cannot tell whether it is archived: {p} "
-                                           f"may be its JXL")
     return None
+
+
+def _others(export: Path, top: Path, tree: Tree, jxls) -> list:
+    """The other JPEGs of this name that such a JXL can have been made of: in the
+    _EXPORT, beside the originals, or beside the JXL."""
+    found = {_key(p): p for p in tree.jpegs.get(_name(export.stem), [])}
+    for folder in {str(top.parent), *map(os.path.dirname, jxls)}:
+        for ext in JPEG_EXTS:
+            p = os.path.join(folder, export.stem + ext)
+            if _key(p) not in found and _listed(p):
+                found[_key(p)] = p
+    found.pop(_key(export), None)
+    return list(found.values())
+
+
+def _whose(jxl: str, last: dict, others) -> str:
+    """What says of a JXL of the JPEG's name, whose MD5 is in no list, that it is
+    not its own? "another": it is proven. It holds no JPEG (a TIFF's master), or the
+    list beside it (`last`) names the MD5 of another JPEG that is still there, and
+    the MD5 of this very JXL, as jxl-photo writes them. "unclear": the list names
+    another MD5, of nobody here. "": nothing."""
+    if _holds_a_jpeg(jxl) is False:
+        return "another"
+    name = _name(os.path.basename(jxl))
+    made_of = last.get(name)
+    if not made_of:
+        return ""
+    with contextlib.suppress(OSError):
+        if (made_of in {_read_once(_md5, p) for p in others}
+                and last.get(name + ".jxl-md5") == _read_once(_md5, jxl)):
+            return "another"
+    return "unclear"
 
 
 def _places(folder: Path, top: Path):
@@ -1429,23 +1513,6 @@ def _places(folder: Path, top: Path):
     there = {p: _folder_there(p) for p in folders if p != top and top not in p.parents}
     return ({_key(p) for p in folders}, [p for p in there if there[p]],
             next((str(p) for p in there if there[p] is None), ""))
-
-
-def _of_another(jxl: str, export: Path, tree: Tree, sums: dict) -> bool:
-    """A JXL of the JPEG's name in a folder that no mode gives it is not its own
-    when it holds no JPEG (a TIFF's master), or when the list beside it names the
-    MD5 of another JPEG of this name that is still there."""
-    if _holds_a_jpeg(jxl) is False:
-        return True
-    try:
-        for p in tree.jpegs.get(_name(export.stem), []):
-            for s, md5s in sums.items():
-                if (os.path.dirname(s) == os.path.dirname(jxl) and _key(p) != _key(export)
-                        and _name(os.path.basename(jxl)) in md5s.get(_read_once(_md5, p), ())):
-                    return True
-    except OSError:
-        pass
-    return False
 
 
 _WARNING = re.compile(r"ExifTool:(?:Copy\d+:)?Warning")
@@ -1665,9 +1732,10 @@ def tag_differences(before: dict, after: dict, allowed):
                   if k not in allowed and not PAGE_OFFSETS.fullmatch(k) and not same(k))
 
 
-def check_unchanged(it: Item):
+def check_unchanged(it: Item, last=True):
     """Stop unless the export, its originals and its archive are still what the
-    plan rests on. The export comes last: it is what the rename replaces."""
+    plan rests on. The export comes last: it is what the rename replaces. The
+    archive is asked for only right before a rename (`last`)."""
     try:
         beside = originals_of(it.path, list_originals(export_base(it.path)))[1]
     except OSError:
@@ -1675,7 +1743,7 @@ def check_unchanged(it: Item):
     if beside is None or beside != it.beside:
         raise Stop("originals_changed", "the originals changed while this run was "
                                         "going: nothing was written, run again")
-    if is_jpg_only_export(it.path) and (stop := archived(it.path)):
+    if last and is_jpg_only_export(it.path) and (stop := archived(it.path)):
         raise stop
     try:
         now = look(it.path)
@@ -1712,7 +1780,7 @@ def write_item(it: Item):
     fingerprint = jpeg_fingerprint if src.suffix.lower() in JPEG_EXTS else image_fingerprint
     it.temp = str(tmp)
     try:
-        check_unchanged(it)
+        check_unchanged(it, last=False)
         fp0 = fingerprint(src)
         tags0 = all_tags(src)
         is_tiff = fingerprint is image_fingerprint

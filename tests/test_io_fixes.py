@@ -53,6 +53,16 @@ def test_capture_one_folders_are_not_entered(tmp_path, top):
     assert stale.exists()                        # not even its temps are touched
 
 
+def test_an_unfinished_file_of_tiff_workflow_is_no_export(tmp_path):
+    """[old fails] a compress that was killed leaves its copy beside the photo, as a .tif; it was tagged like an export."""
+    folder = tmp_path / "2027" / "270101_x" / "_EXPORT" / "TIFF16"
+    names = ["DSC_0001.tif", "20190815_201908151430_scan.tif", "DSC_0002.0a1b2c3d.tif", "DSC_0003.12345678_123456789012.tif"]
+    for name in [*names, "DSC_0001.tif.0a1b2c3d_00ff11ee22dd.tif", "0a1b2c3d_00ff11ee22dd_DSC_0001.TIFF",
+                 "20190815_201908151430_scan.tif.0a1b2c3d_00ff11ee22dd.tif"]:
+        touch(folder / name)
+    assert sorted(p.name for p in pot.find_exports([tmp_path])) == sorted(names)
+
+
 @real
 def test_what_jxl_photo_set_aside_is_not_entered(tmp_path):
     """[old fails] "Free up space" keeps each original under its own path there, _EXPORT included, without

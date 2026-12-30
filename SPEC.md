@@ -57,6 +57,9 @@ fotos até dezembro de 2026; hoje é o `D:`.
    - (30/12) Nem `jxl-photo set aside`, onde o JXL Photo guarda os originais
      que tirou do caminho: cada um mantém o caminho (`_EXPORT` incluído), mas
      sem o RAW de onde veio, e a origem sairia errada.
+   - (30/12) Os arquivos inacabados do tiff-workflow
+     (`<nome>.<8 hex>_<12 hex>.tif`), que uma rodada interrompida deixa ao
+     lado da foto, não são exports.
 2. **O original ao lado decide:** o arquivo de `<base>` cujo nome é o MAIOR
    prefixo do nome do export (`DSC_1211_NXstudio_ProPhoto-g22_v1.tif` →
    `DSC_1211_NXstudio.*`).

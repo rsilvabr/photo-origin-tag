@@ -751,10 +751,22 @@ def remove_temps(temps):
     return left
 
 
+# What tiff-workflow writes before it is a photo, both named *.tif: <name>.<8 hex>_<12 hex>.tif
+# beside the photo, <8 hex>_<12 hex>_<name>.tif where it stages. A run that was killed leaves one.
+# As its own is_leftover_name has it: an id of digits only is a date, and that file a photo.
+_UNFINISHED = (re.compile(r"\.([0-9a-f]{8})_([0-9a-f]{12})\.tiff?$", re.I),
+               re.compile(r"^([0-9a-f]{8})_([0-9a-f]{12})_.+\.tiff?$", re.I))
+
+
+def _is_unfinished(fn: str) -> bool:
+    found = [m for m in (_UNFINISHED[0].search(fn), _UNFINISHED[1].match(fn)) if m]
+    return any(not (m[1] + m[2]).isdigit() for m in found)
+
+
 def _is_export_name(fn: str, below) -> bool:
     """A file named fn, in a folder whose names below the last EXPORT_FOLDER
     are `below` (None: no EXPORT_FOLDER above it), is an export to tag."""
-    if below is None or TEMP_MARK in fn:
+    if below is None or TEMP_MARK in fn or _is_unfinished(fn):
         return False
     ext = os.path.splitext(fn)[1].lower()
     return ext in EXPORT_EXTS or (ext in JPEG_EXTS and bool(below)

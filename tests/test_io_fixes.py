@@ -54,6 +54,22 @@ def test_capture_one_folders_are_not_entered(tmp_path, top):
 
 
 @real
+def test_what_jxl_photo_set_aside_is_not_entered(tmp_path):
+    """[old fails] "Free up space" keeps each original under its own path there, _EXPORT included, without
+    the RAW that lay beside it: an export was judged by what happened to be set aside with it."""
+    base = tmp_path / "2027" / "270101_x" / "01_Zf"
+    touch(base / "DSC_0001.JPG")
+    live = export_of(base, "DSC_0001", "Green")
+    aside = tmp_path / "jxl-photo set aside" / "20261230 120000" / "2027" / "270102_y" / "01_Zf"
+    touch(aside / "DSC_0002.JPG")
+    kept = export_of(aside, "DSC_0002", "Green")
+    before = kept.read_bytes()
+    assert [p.name for p in pot.find_exports([tmp_path])] == [live.name]
+    assert run(tmp_path, "--apply") == 0
+    assert tags(live) == (["jxlphoto-origin:jpeg"], "Source: JPEG") and kept.read_bytes() == before
+
+
+@real
 @windows
 def test_a_cache_junction_inside_capture_one_is_not_followed(tmp_path):
     """[old fails] the walk followed CaptureOne\\Cache junctions (the owner's

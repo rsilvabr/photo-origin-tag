@@ -273,7 +273,7 @@ At the top of `photo_origin_tag.py`, under `SETTINGS (edit here)`. The ones you 
 |---|---|---|
 | `EXPORT_FOLDER` | `_EXPORT` | the export folder's name (any case) |
 | `EXPORT_EXTS` | `.tif`, `.tiff` | which exports are tagged |
-| `SKIP_DIRS` | `$RECYCLE.BIN`, `System Volume Information`, `CaptureOne` | folders never entered, at any depth (any case). `CaptureOne` is Capture One's own folder (settings and cache, never an export) |
+| `SKIP_DIRS` | `$RECYCLE.BIN`, `System Volume Information`, `CaptureOne`, `jxl-photo set aside` | folders never entered, at any depth (any case). `CaptureOne` is Capture One's own folder (settings and cache, never an export); in `jxl-photo set aside` lie originals that JXL Photo moved out of the way, without the RAW they came from |
 | `JPG_ONLY_FOLDER` | `JPG_only` | the JPEG-only exports |
 | `JPG_ARCHIVE_FOLDER` / `JPG_ARCHIVE_SUBFOLDER` / `JPG_ARCHIVE_WORDS` | `JXL_jpeg` / `converted_jxl` / `JPEG`, `JXL` | where jxl-photo puts their archives. Change them here if you changed them there |
 | `RAW_EXTS` / `HEIF_EXTS` | 22 RAW extensions / `.heic`, `.heif`, `.hif` | what counts as a RAW, or a HEIF, beside the export |

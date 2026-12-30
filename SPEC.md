@@ -54,6 +54,9 @@ fotos até dezembro de 2026; hoje é o `D:`.
      varredura segue junctions, e um cache movido para outro disco é uma
      junction `CaptureOne\Cache`: no G: eram 793 mil dos 1,36 milhão de nomes
      listados, nenhum export; a varredura fria caiu de 72 s para 51 s.
+   - (30/12) Nem `jxl-photo set aside`, onde o JXL Photo guarda os originais
+     que tirou do caminho: cada um mantém o caminho (`_EXPORT` incluído), mas
+     sem o RAW de onde veio, e a origem sairia errada.
 2. **O original ao lado decide:** o arquivo de `<base>` cujo nome é o MAIOR
    prefixo do nome do export (`DSC_1211_NXstudio_ProPhoto-g22_v1.tif` →
    `DSC_1211_NXstudio.*`).

@@ -57,8 +57,11 @@ EXPORT_EXTS = (".tif", ".tiff")
 # junctions). With them skipped a whole drive (G:\) is a safe root, the same
 # scope as a sync that encodes every export on it. On the owner's G: the
 # CaptureOne folders were 793 000 of the 1.36 million names the walk listed
-# (cold walk 68 s -> 48 s, measured 2026-11-15).
-SKIP_DIRS = ("$RECYCLE.BIN", "System Volume Information", "CaptureOne")
+# (cold walk 68 s -> 48 s, measured 2026-11-15). And the originals that JXL
+# Photo's "Free up space" set aside: each keeps its path there, _EXPORT
+# included, but the original it was made from is mostly not beside it.
+SKIP_DIRS = ("$RECYCLE.BIN", "System Volume Information", "CaptureOne",
+             "jxl-photo set aside")
 JPG_ONLY_FOLDER = "JPG_only"         # <base>\_EXPORT\JPG_only: JPEG exports (no TIFF possible)
 # Where jxl-photo puts the lossless archives of those (archive_folders): its
 # folder of modes 5, 6 and 7, the one of modes 1 and 3, the word that mode 4

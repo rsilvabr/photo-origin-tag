@@ -193,7 +193,7 @@ EXIT_USAGE = 2                       # bad arguments or configuration, no exifto
                                      # another --apply running: nothing ran
 EXIT_ABORTED = 3                     # the run was aborted (exception, Ctrl+C)
 EXIT_TOO_MANY_REWRITES = 4           # more rewrites than --max-rewrites: nothing written
-VERSION = "0.10.0"
+VERSION = "0.10.1"
 # ============================================================================
 
 _KINDS = tuple(COMMENTS)
@@ -754,8 +754,8 @@ def remove_temps(temps):
 # What tiff-workflow writes before it is a photo, both named *.tif: <name>.<8 hex>_<12 hex>.tif
 # beside the photo, <8 hex>_<12 hex>_<name>.tif where it stages. A run that was killed leaves one.
 # As its own is_leftover_name has it: an id of digits only is a date, and that file a photo.
-_UNFINISHED = (re.compile(r"\.([0-9a-f]{8})_([0-9a-f]{12})\.tiff?$", re.I),
-               re.compile(r"^([0-9a-f]{8})_([0-9a-f]{12})_.+\.tiff?$", re.I))
+_UNFINISHED = (re.compile(r"\.([0-9a-f]{8})_([0-9a-f]{12})\.tiff?$", re.IGNORECASE),
+               re.compile(r"^([0-9a-f]{8})_([0-9a-f]{12})_.+\.tiff?$", re.IGNORECASE))
 
 
 def _is_unfinished(fn: str) -> bool:

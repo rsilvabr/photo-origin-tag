@@ -143,7 +143,7 @@ python photo_origin_tag.py "D:\Photos\2025\250412_Park"
 ```
 
 ```
-photo-origin-tag 0.10.0 | exiftool 13.59 | SIMULATION | overrides: 0 (...\overrides.csv)
+photo-origin-tag 0.10.1 | exiftool 13.59 | SIMULATION | overrides: 0 (...\overrides.csv)
   finding exports ...
   4 export(s) below _EXPORT
   reading exports: 4/4  0:00 elapsed, ~0:00 left
@@ -263,7 +263,7 @@ python photo_origin_tag.py ROOT [ROOT ...] [options]
 | `--max-rewrites <n>` | with `--apply`, write nothing (exit 4) when more than n writes would change tags an earlier run wrote; new exports never count. The report's `reason` says what each one replaces. For unattended runs |
 | `--json <file.json>` | write the plan, or the result, there as well: the rows of the report and more, [for another program](#from-another-program) |
 | `--plan <file.json>` | with `--apply` and instead of `ROOT`: write only what this simulation's `--json` file shows, and only where nothing changed since ([below](#from-another-program)) |
-| `--version` | print `photo-origin-tag 0.10.0` and stop |
+| `--version` | print `photo-origin-tag 0.10.1` and stop |
 
 ## Settings
 
@@ -360,7 +360,8 @@ python -m pytest tests -q
 
 | Version | Date | What it added |
 |---|---|---|
-| **v0.10.0** | 2026-12-26 | A JPEG of `JPG_only` that is packed already is recognised wherever jxl-photo put its JXL, not only at the mirrored place in `JXL_jpeg`, and by its MD5 in `checksums.md5`. It is left as it is, and the report names what was found. Some JPEGs that v0.9.0 tagged now wait, when nothing tells whose the JXL of their name is (`archive_unclear`). A run that is ended hard no longer leaves an ExifTool behind |
+| **v0.10.1** | 2026-12-31 | Two kinds of file that other tools leave are no longer taken for exports: the originals that JXL Photo's *Free up space* set aside (the folder `jxl-photo set aside` is never entered; they keep their path there, but not the RAW they came from, so their origin would come out wrong), and the unfinished copy that an interrupted run of tiff-workflow leaves beside a photo. Nothing else is different |
+| v0.10.0 | 2026-12-26 | A JPEG of `JPG_only` that is packed already is recognised wherever jxl-photo put its JXL, not only at the mirrored place in `JXL_jpeg`, and by its MD5 in `checksums.md5`. It is left as it is, and the report names what was found. Some JPEGs that v0.9.0 tagged now wait, when nothing tells whose the JXL of their name is (`archive_unclear`). A run that is ended hard no longer leaves an ExifTool behind |
 | v0.9.0 | 2026-12-23 | You can go on working during a run: an export or an original that changed since the tool first read it is left alone and listed. What cannot be read or looked at (a JPEG open elsewhere, an archive folder, a folder Windows refuses, a damaged XMP) no longer counts as "is not there". Stricter: a RAW + HEIF pair needs a Blue label, and an export with a NEF's trace but only a JPEG beside it goes to review; a line of `overrides.csv` that points nowhere stops the run. Temporary copies end in `.tmp`; exports of three pages and more are tagged; Python 3.14 and 3.15. For other programs: `--json`, `--apply --plan`, `--version`, `PHOTO_ORIGIN_TAG_EXIFTOOL` |
 | v0.8.0 | 2026-11-15 | Faster runs on a cold disk: the walk never enters Capture One's own folders (`CaptureOne`: settings and cache, never an export), and the planning opens each file ahead of ExifTool so an on-access antivirus scan overlaps ExifTool's work (`OPEN_AHEAD`). Same tags written, same reports |
 | v0.7.0 | 2026-11-12 | Fixes from a review: a whole drive as the root (recycle bin skipped, names filtered before any path is made); exit 2 without a working ExifTool, for a missing `--overrides` file and while another `--apply` runs (lock); a report that cannot be written goes to `Logs\` instead of aborting the run; `--max-rewrites` (exit 4); the reason names the warning that kept a profile out; plain progress lines in a log; the checklist scans every year folder from `YEARS_FROM` on, and serves its page only to this machine |

@@ -278,9 +278,10 @@ The round after jxl-photo's I/O round of 14/11. Report
   work (see the decisions of 15/11). The `OPEN_AHEAD` thread opens files
   only; reading their data ahead was not tried for the planning.
 
-## State (25/12/2026)
+## State (31/12/2026)
+- v0.10.1 (the set-aside folder, tiff-workflow's unfinished copies): 765 tests; the new
+  ones in `tests/test_io_fixes.py`. Goes out with JXL Photo 3.0.0-beta2.
 - v0.10.0 (packed JPEGs): 763 tests; the new ones in `tests/test_packed_jpegs.py`.
-  Not released.
 
 ## State (23/12/2026)
 - v0.9.0 (R1): 611 tests, Python 3.12 to 3.15; new ones in `tests/test_r1_*.py`
